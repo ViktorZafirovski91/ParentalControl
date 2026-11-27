@@ -6,6 +6,11 @@ public static class ProblemCodes
     public const string ValidationFailed = "validation_failed";
     public const string EmailAlreadyRegistered = "email_already_registered";
     public const string RateLimited = "rate_limited";
+    public const string InvalidCredentials = "invalid_credentials";
+    public const string AccountLocked = "account_locked";
+    public const string MfaRequired = "mfa_required";
+    public const string CsrfHeaderMissing = "csrf_header_missing";
+    public const string SessionExpired = "session_expired";
 
     // Generic codes for problems produced by the framework (routing, binding, unhandled exceptions).
     public const string InvalidRequest = "invalid_request";

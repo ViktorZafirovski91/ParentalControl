@@ -1,4 +1,5 @@
 using FamilySafety.Api.Infrastructure.Http;
+using FamilySafety.Api.Infrastructure.Network;
 using FamilySafety.Api.Infrastructure.Options;
 using FamilySafety.Api.Infrastructure.Persistence;
 using FamilySafety.Api.Modules.Audit;
@@ -15,6 +16,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddControllers();
 builder.Services.AddApiProblemDetails();
 builder.Services.AddApiRateLimiting();
+builder.Services.AddForwardedHeadersSettings();
 
 builder.Services.AddValidatedOptions<DatabaseOptions, DatabaseOptionsValidator>(DatabaseOptions.SectionPath);
 
@@ -28,17 +30,23 @@ builder.Services.AddIdentityModule();
 
 var app = builder.Build();
 
+// First, so every later component (rate limiter, audit, sessions) sees the resolved client address (ADR-0001 M1).
+app.UseConfiguredForwardedHeaders();
 app.UseNoStoreFor(AuthEndpoints.RoutePrefix);
+app.UseNoStoreFor(MeEndpoints.Route);
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 app.UseHttpsRedirection();
+app.UseRouting();
+app.UseCors();
+// Precedence (ADR-0001 C2): rate limit (429), then body cap (413), then authentication/authorization, then CSRF (403).
 app.UseRateLimiter();
 app.UseRequestBodyLimitFor(AuthEndpoints.RoutePrefix, AuthEndpoints.MaxRequestBodyBytes);
 app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" })).AllowAnonymous();
-app.MapAuthEndpoints();
+app.MapIdentityEndpoints();
 app.MapControllers();
 
 app.Run();

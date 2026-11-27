@@ -20,6 +20,47 @@ An automatic, file-level audit trail (time, tool, file, agent — no contents) i
 
 ---
 
+### 2026-11-27 — S4 review fixes: per-user row lock for login attempts, bare 401s, session_expired on /api/me, test-key hardening
+- **Area**: backend / security
+- **By**: backend-developer
+- **Change**:
+  - **HIGH (QA D1 / code-review #1-#3 / security S4-M1)**: concurrent wrong-password logins returned 500 and lost increments, so no lockout happened. New `Modules/Identity/Lockout/AccountAttemptGuard.cs` serializes each credential attempt per user: a transaction, `lock_timeout` set, `SELECT ... FOR UPDATE` on `identity.users`, user reloaded under the lock. The counter changes with one atomic `ExecuteUpdate` (increment, or at the limit: counter to 0 plus lockout end, as in Identity). The reset uses the same lock. Lockout is evaluated against the injected `TimeProvider` (Identity's `IsLockedOutAsync`/`AccessFailedAsync` are no longer used on this path). `ParentLogin` runs lockout check, password check, counter update, audit, and the session/MFA challenge inside one scope. An account that is already locked gets `auth.login.failed` (locked) and 423, with no increment and no second `auth.lockout.started`. If the lock times out, the attempt fails closed as 401 `invalid_credentials` with audit reason `contended`, never 500. The guard is designed for reuse by S6/S7 code attempts.
+  - JwtBearer `IncludeErrorDetails = false` (bare `WWW-Authenticate: Bearer`).
+  - The `auth-login` 429 fallback `Retry-After` is now the full window (60 s).
+  - `/api/me` with a missing account or membership returns 401 problem `session_expired`.
+  - Fingerprint of `TestSigningKeys.OtherSecret` added to the refused list. Committed test keys are accepted **only in Testing** (Development must use user-secrets). Production-config tests generate their key with `RandomNumberGenerator`, including QA's `S4QaStartupProbeTests` default key (one-line change, since `OtherSecret` is now refused).
+  - Dummy hash made once with the injected `IPasswordHasher` (`DummyPasswordHash` singleton). Passwords longer than 128 characters are invalid credentials after a dummy verify, with no lock and no count.
+  - `MfaProbeStartupFilter` comment corrected: the probe does appear in `EndpointDataSource` and is excluded by route.
+  - New tests: `Integration/LoginConcurrencyTests.cs` covers these cases:
+    - 20 parallel wrong passwords give no 500, 9 401s plus 11 423s, exactly one `auth.lockout.started`, 9 bad_password and 10 locked audits, then 423 for the correct password.
+    - Correct logins during a burst never 500.
+    - Lock contention fails closed (401, audit `contended`, no session).
+    - A counting hasher decorator sees exactly one verify for unknown, wrong, and malformed-email logins, and the dummy hash comes from the injected hasher.
+    - A password over 128 characters is not counted.
+    - Lockout ends on the FakeTimeProvider clock.
+
+    `/api/me` gets bare-401 cases (no token, garbage, wrong key, expired: `WWW-Authenticate: Bearer` with no parameters, empty body) and `session_expired` for a deleted account and for a deleted membership. The Retry-After assertion is now 60 s. The unit tests follow the Testing-only key rule.
+- **Why**: S4 code-review, QA, and security review findings (coordinator list items 1-7).
+- **Verification**: `dotnet build --no-incremental` 0 warnings, 0 errors. `dotnet test` 420 passed, 0 failed, 0 skipped (before the fixes: 405 passed, 4 failed, all QA concurrency probes; those 4 now pass). The concurrency suites ran 3 more times, all green. Mutation check: removing `FOR UPDATE` fails the 20-parallel test and the contention test (restored, green).
+- **Gates**: code-review, QA, and security re-check of these fixes not yet run.
+- **Follow-ups**: The password hash is verified while the row lock is held, so attempts on one account queue for about one PBKDF2 per attempt; `auth-login` bounds this per client, and many accounts under attack also tie up pooled connections (see open issues). The unknown-email path does no dummy row lock or update, so the known-account path does slightly more DB work (timing difference not measured). S7: cap outstanding MFA challenges per user, and use `AccountAttemptGuard` for code attempts. Development startup: `dotnet user-secrets --project backend/src/FamilySafety.Api set "Auth:Jwt:SigningKeys:0:Secret" "$(openssl rand -base64 48)"` plus `KeyId` and `Active=true`; the committed test keys no longer work there.
+
+### 2026-11-27 — Auth slice S4: JWT issuance and pinned validation, sessions and refresh cookie, login (password step), /api/me, MFA-by-default policies, CSRF/CORS, forwarded headers
+- **Area**: backend / security
+- **By**: backend-developer
+- **Change**:
+  - Tokens (`Modules/Identity/Tokens`): `AuthOptions` (`Auth:Jwt`, `Auth:Session`, `Auth:Cors`) with `AuthOptionsValidator` (`SigningKeyRules`: base64, at least 32 bytes, at least 16 distinct byte values, unique/non-empty KeyId, no shared secrets, exactly one active key, the test-factory key refused outside Development/Testing by SHA-256 fingerprint; `CorsOriginRules`: exact origins only, https outside Development). `SigningKeyRing` (key by `kid` only), `AccessTokenIssuer` (HS256, `kid` header, claims sub/sid/fid/family_role/amr/auth_time/jti/iat/exp/iss/aud, no email), `JwtBearerOptionsSetup` (ValidAlgorithms HS256, RequireSignedTokens/ExpirationTime, iss/aud/lifetime/key validation, `TryAllIssuerSigningKeys=false`, `MapInboundClaims=false`, 30 s skew, bare 401 on challenge, `OnTokenValidated` rejects missing/unknown `family_role`).
+  - Sessions (`Modules/Identity/Sessions`): `OpaqueToken` (32 CSPRNG bytes, base64url, SHA-256 at rest), `SessionIssuer` (pre-enrollment session: absolute expiry = created + `PreEnrollmentLifetime`, idle capped; UA/IP only when `Audit:RecordClientInfo=true`, IP from the resolver), `RefreshTokenCookie` (`__Secure-fs_rt`; HttpOnly; Secure; SameSite=Strict; Path=/api/auth; Max-Age to absolute expiry).
+  - S3 completion: register requires the CSRF header and creates the session + refresh token in the registration transaction; returns 201 `AuthenticatedResponse` (`mfaSatisfied:false, mfaEnrollmentRequired:true`) and the cookie; `auth.registered` carries the session id.
+  - Login (`Modules/Identity/Login/ParentLogin.cs`, `POST /api/auth/login`, `auth-login` 10/min sliding window, CSRF): H1 order on `UserManager` (dummy-hash verify for unknown/malformed emails, lockout check, `CheckPasswordAsync`, `AccessFailedAsync` with concurrency-stamp retry, 423 + `auth.lockout.started` on the locking failure). MFA users get `MfaChallenge` (5 min) + `MfaRequiredResponse`, no cookie, no counter reset. Not-enrolled users get counter reset + pre-enrollment session + `auth.login.succeeded` in one transaction. `AddSignInManager()` removed.
+  - Authorization (`Modules/Identity/Authorization`): `AuthPolicies.Parent`/`ParentMfa`, **DefaultPolicy and FallbackPolicy both ParentMfa** (C1), `MfaSatisfiedRequirement`, `MfaRequiredResultHandler` (403 `mfa_required`), `ICurrentParent` (fails closed), explicit `FamilyRoleClaim` mapping. `GET /api/me` (`Parent` policy, DB-backed, no-store).
+  - Infrastructure: `Infrastructure/Network` (`ClientAddress` resolver, `ForwardedHeadersSettings` + validator: `Mode` required outside Development/Testing, TrustedProxies needs entries; `UseConfiguredForwardedHeaders` as the first middleware with cleared defaults and `ForwardLimit=1`). Audit IP and the rate-limit partition use the resolver. CORS default policy from `Auth:Cors:AllowedOrigins` (credentials, 3 headers, GET/POST, 10 min max-age). CSRF endpoint filter (`X-Requested-With: fs-dashboard`, exact single value). Pipeline: forwarded headers, no-store, exception handler, status pages, https redirection, routing, CORS, rate limiter, 8 KB body cap, authn, authz, CSRF filter. Retry-After fallback for the sliding-window limiter. Stale TODO in `RateLimitingSetup` removed. `UserSecretsId` added; appsettings.json carries non-secret issuer/audience only.
+  - Tests (159 new; harness per ADR-0003): `TokenForge` (manual HMAC signing so HS384/HS512 confusion can be forged), `TestSigningKeys`, `MfaProbeStartupFilter` (`/__test/mfa-probe` in its own branch, fallback policy), default CSRF header on every test client, `CreateClientWithoutCsrfHeader`. Suites: `JwtValidationTests` (all H3 cases + family_role missing/admin/Owner, skew boundary, claim names, 403 `mfa_required`, TimeProvider characterisation), `EndpointAuthorizationEnumerationTests` (effective policy per endpoint incl. controllers, on requirements), `AuthorizationPolicyTests`, `ProductionStartupGuardTests`, `ForwardedHeadersTests`, `CorsAndCsrfHostTests`, `LoginTests`, `AuthCsrfAndClientInfoTests`, `LoginLoggingTests`, plus unit tests for options, mapping, ICurrentParent, opaque tokens.
+- **Why**: ADR-0001 (H1, H3, M1, M4, sessions), ADR-0002 (pre-enrollment enforcement, abandoned enrollment), ADR-0003 harness, ADR-0004 (client info), auth-slice-plan S4; security re-review conditions C1-C3.
+- **Verification**: `dotnet build --no-incremental` 0 warnings, 0 errors. `dotnet test` 346 passed, 0 failed, 0 skipped (was 187), run twice, Postgres via Testcontainers. Mutation checks (restored and re-run green): removing `ValidAlgorithms` fails the HS384 case; removing the `family_role` check fails the 3 role cases; resetting the access-failed count before the MFA branch fails the H1 count test. JwtBearer/TimeProvider: **not honoured**. `TokenValidationParameters.TimeProvider` is internal in Microsoft.IdentityModel 8.19.2, so lifetime validation uses the system clock; expiry tests use pre-dated tokens (ADR fallback), pinned by `Lifetime_validation_uses_the_system_clock_not_the_injected_time_provider`. Identity `UserManager` also has no TimeProvider (lockout uses the system clock).
+- **Gates**: code-review not run; QA not run; security-privacy-reviewer not run (required for S4).
+- **Follow-ups**: Development startup now needs a signing key in user-secrets: `dotnet user-secrets --project backend/src/FamilySafety.Api set "Auth:Jwt:SigningKeys:0:KeyId" dev-1`, `... "Auth:Jwt:SigningKeys:0:Secret" "$(openssl rand -base64 48)"`, `... "Auth:Jwt:SigningKeys:0:Active" true`. Unmatched routes and the 405/415 rejection endpoints now return a bare 401 to anonymous callers (fallback policy). S5 lockout-end tests cannot use FakeTimeProvider through Identity. Open questions are in the backend-developer report.
+
 ### 2026-11-27 — ADR-0001..0004 updated after security review; MFA mandatory at registration; client info off by default
 - **Area**: docs / security
 - **By**: solution-architect
@@ -28,6 +69,14 @@ An automatic, file-level audit trail (time, tool, file, agent — no contents) i
 - **Verification**: Design only; no code changed.
 - **Gates**: security re-review of the updated ADR text recommended before S4.
 - **Follow-ups**: ADR-0001 needs the new 413 `payload_too_large` code; S6 and S7 must ship together; lockout during refresh returns 423 but keeps the session (trade-off recorded).
+
+### 2026-11-27 — ADR fixes from the security re-review (C1–C3, X1–X3)
+- **Area**: docs / security
+- **By**: solution-architect
+- **Change**: ADR-0001..0004 and auth-slice-plan.md updated, no code. DefaultPolicy and FallbackPolicy both `ParentMfa`; endpoint-enumeration test checks effective policy (anonymous only on register, login, login/mfa, token/refresh, logout, /health; `Parent` only on /api/me, setup, confirm, logout-all). Refresh never applies lockout (lockout covers password/MFA attempts only). Confirm order fixed (CSRF, live sid, 409 `mfa_already_enabled`, 423, code). `family_role` maps explicitly and fails closed. 413 `payload_too_large` added; precedence 429 → 413 → CSRF 403. Slice order S4 → S5 → S6+S7 → S8.
+- **Why**: security-privacy re-review conditions C1–C3 and contradictions X1–X3.
+- **Verification**: Design only.
+- **Follow-ups**: accepted risk — without email verification a parent can squat another person's email by enrolling TOTP on it.
 
 ### 2026-11-27 — Review fixes on auth slices S0–S3 (email rules, body cap, client-info default, rate-limit keys, DB guard)
 - **Area**: backend / security

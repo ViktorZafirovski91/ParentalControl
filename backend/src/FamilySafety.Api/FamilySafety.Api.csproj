@@ -4,6 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Development-only secrets (JWT signing key): dotnet user-secrets, never committed appsettings (ADR-0001). -->
+    <UserSecretsId>familysafety-api-dev</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>

@@ -16,6 +16,33 @@ public class AuthRateLimitOptionsValidatorTests
         Assert.True(_validator.Validate(null, options).Succeeded);
     }
 
+    [Fact]
+    public void Login_defaults_are_10_per_minute_sliding()
+    {
+        var options = new AuthRateLimitOptions();
+
+        Assert.Equal(10, options.Login.PermitLimit);
+        Assert.Equal(TimeSpan.FromMinutes(1), options.Login.Window);
+        Assert.True(options.Login.SegmentsPerWindow >= 1);
+    }
+
+    [Theory]
+    [InlineData(0, 60, 6)]
+    [InlineData(10, 0, 6)]
+    [InlineData(10, 60, 0)]
+    public void Rejects_invalid_login_limits(int permitLimit, int windowSeconds, int segments)
+    {
+        var options = new AuthRateLimitOptions
+        {
+            Login = new SlidingWindowLimit { PermitLimit = permitLimit, Window = TimeSpan.FromSeconds(windowSeconds), SegmentsPerWindow = segments },
+        };
+
+        var result = _validator.Validate(null, options);
+
+        Assert.True(result.Failed);
+        Assert.Contains("Auth:RateLimits:Login", result.FailureMessage, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(0, 60)]
     [InlineData(5, 0)]

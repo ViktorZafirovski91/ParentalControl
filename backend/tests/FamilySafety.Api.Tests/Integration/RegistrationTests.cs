@@ -31,7 +31,11 @@ public class RegistrationTests(PostgresFixture postgres)
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         Assert.Equal("/api/me", response.Headers.Location?.OriginalString);
         Assert.True(response.Headers.CacheControl?.NoStore);
-        Assert.Empty(await response.Content.ReadAsByteArrayAsync());
+        var body = await response.ReadJsonAsync();
+        Assert.Equal("authenticated", body.GetProperty("status").GetString());
+        Assert.False(body.GetProperty("mfaSatisfied").GetBoolean());
+        Assert.True(body.GetProperty("mfaEnrollmentRequired").GetBoolean());
+        Assert.NotNull(response.RefreshCookieHeader());
 
         await using var scope = postgres.Factory.Services.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();

@@ -61,9 +61,21 @@ public class RegistrationAdversarialTests(PostgresFixture postgres, ITestOutputH
     [InlineData("application/xml")]
     public async Task Non_json_content_type_is_4xx_problem(string mediaType)
     {
-        var response = await _client.PostAsync(TestData.RegisterRoute, Json("{\"email\":\"a@b.test\",\"password\":\"x\"}", mediaType));
+        // Routing answers a wrong content type with a synthetic 415 endpoint that has no authorization metadata,
+        // so the fallback policy (ParentMfa) applies: anonymous callers get a bare 401, never a 2xx/5xx.
+        var anonymous = await _client.PostAsync(TestData.RegisterRoute, Json("{\"email\":\"a@b.test\",\"password\":\"x\"}", mediaType));
+        output.WriteLine($"{mediaType} (anonymous) -> {(int)anonymous.StatusCode}");
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.True(anonymous.Headers.CacheControl?.NoStore);
 
-        output.WriteLine($"{mediaType} -> {(int)response.StatusCode}");
+        using var request = new HttpRequestMessage(HttpMethod.Post, TestData.RegisterRoute)
+        {
+            Content = Json("{\"email\":\"a@b.test\",\"password\":\"x\"}", mediaType),
+        };
+        request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", new TokenForge().Create());
+        var response = await _client.SendAsync(request);
+
+        output.WriteLine($"{mediaType} (mfa token) -> {(int)response.StatusCode}");
         Assert.InRange((int)response.StatusCode, 400, 499);
         await AssertProblemShape(response);
     }
@@ -404,12 +416,19 @@ public class RegistrationAdversarialTests(PostgresFixture postgres, ITestOutputH
     [Fact]
     public async Task Wrong_methods_and_paths_under_auth_are_problems_with_no_store()
     {
-        var get = await _client.GetAsync(TestData.RegisterRoute);
+        // Unmatched paths and 405 endpoints carry no authorization metadata, so the fallback policy (ParentMfa)
+        // applies: anonymous callers learn nothing about which routes exist (bare 401); an MFA token sees 405/404.
+        var anonymous = await _client.GetAsync("/api/auth/nothing");
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        Assert.True(anonymous.Headers.CacheControl?.NoStore);
+
+        var token = new TokenForge().Create();
+        var get = await _client.GetWithBearerAsync(TestData.RegisterRoute, token);
         output.WriteLine($"GET -> {(int)get.StatusCode} {get.Content.Headers.ContentType}");
         Assert.Equal(HttpStatusCode.MethodNotAllowed, get.StatusCode);
         Assert.True(get.Headers.CacheControl?.NoStore);
 
-        var missing = await _client.GetAsync("/api/auth/nothing");
+        var missing = await _client.GetWithBearerAsync("/api/auth/nothing", token);
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
         await AssertProblemShape(missing);
 
@@ -418,11 +437,13 @@ public class RegistrationAdversarialTests(PostgresFixture postgres, ITestOutputH
     }
 
     [Fact]
-    public async Task Registration_response_headers_do_not_set_cookies_or_leak_server_details()
+    public async Task Registration_response_sets_only_the_refresh_cookie_and_does_not_leak_server_details()
     {
         var response = await _client.RegisterAsync(TestData.UniqueEmail(), TestData.StrongPassword());
 
-        Assert.False(response.Headers.Contains("Set-Cookie"));
+        var cookies = response.Headers.GetValues("Set-Cookie").ToArray();
+        Assert.Single(cookies);
+        Assert.StartsWith("__Secure-fs_rt=", cookies[0], StringComparison.Ordinal);
         Assert.False(response.Headers.Contains("X-Powered-By"));
         Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
     }

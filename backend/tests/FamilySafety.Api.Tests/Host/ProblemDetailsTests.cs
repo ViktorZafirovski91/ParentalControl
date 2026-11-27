@@ -15,7 +15,8 @@ public sealed class ProblemDetailsTests : IClassFixture<NoDatabaseApiFactory>
     [Fact]
     public async Task Unknown_route_returns_problem_with_code_type_and_trace_id()
     {
-        var response = await _client.GetAsync("/api/does-not-exist");
+        // An authenticated MFA parent: anonymous callers get a bare 401 for unknown routes (fallback policy).
+        var response = await _client.GetWithBearerAsync("/api/does-not-exist", new TokenForge().Create());
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);

@@ -1,7 +1,7 @@
 # ADR-0004: Persistence conventions, Family entity and family scoping, Audit module contract
 
 - Status: **Accepted** (2026-11-27), with conditions: IP address and user-agent storage stays off until the brief 08 legal review clears it, and the retention job plus the M7, M8, L1, L2, and L3 items are pre-production gates.
-- Date: 2026-11-27 (proposed), 2026-11-27 (accepted; S1/S2 implemented)
+- Date: 2026-11-27 (proposed), 2026-11-27 (accepted; S1/S2 implemented), 2026-11-27 (security re-review text fixes)
 - Deciders: solution-architect, user (client info default off; retention periods), security-privacy-reviewer
 - Related: brief 06 (modular monolith, core entities Parent / AuditEvent, audit logs, retention), brief 07 (privacy and audit: access history), brief 08 (RBAC, audit trail, retention, export/deletion, legal review), CLAUDE.md rules 5–6, ADR-0001; `docs/decisions/auth-slice-plan.md`
 
@@ -43,6 +43,7 @@ Emails are personal data: they are stored once, in `identity.users`, and not cop
 ### Family scoping (contract for later modules)
 - The family scope comes **only** from `ICurrentParent.FamilyId` (the `fid` claim). It is never taken from a route, query, or body. Route IDs of child resources are looked up **within** the family, and a resource that exists in another family returns 404 (not 403), so no existence leak.
 - Role-based checks use `ICurrentParent.FamilyRole` (the `family_role` claim). Phase 1 has only `Owner`.
+- **Role mapping (normative)**: the `family_role` claim values map explicitly to `FamilyMembership.Role`: `owner` ↔ `Owner`, `co_parent` ↔ `CoParent` (ADR-0001). The stored role and the claim are never converted by name or case-insensitive parsing. `ICurrentParent` fails closed on an unknown or missing value (it throws, never defaults to a role), and token validation already rejects such tokens with 401. Adding a role means adding it to both sides of the mapping and its tests.
 - Every future child-data entity carries `FamilyId` (non-null, indexed first in composite indexes).
 - A global EF query filter for `IFamilyOwned` is **deferred** to the Devices ADR. Decide it there, with the device principal in view (a device token is family-scoped too).
 - **Membership changes (reconciled with ADR-0001 H2)**: the access token is a 10-minute snapshot of `fid` and `family_role`. Every refresh re-reads the membership from the database. If the membership is gone or points to a different family, the refresh is rejected and the session revoked (`membership_changed`). If the role changed, the next access token carries the new role. So a removed or demoted parent keeps the old scope for at most one access-token lifetime (10 min) and never past the next refresh. If a later feature needs immediate effect (for example removing a co-parent), it must revoke that parent's sessions in the same transaction and accept the 10-minute access-token tail, or add the revoked-session check from ADR-0001.
@@ -54,7 +55,7 @@ Emails are personal data: they are stored once, in `identity.users`, and not cop
 - Append-only: there is no update or delete API. Deletion happens only through the retention job.
 
 ### Client information (user decision, final until legal review)
-- `Audit:RecordClientInfo` controls IP address and user-agent storage in **both** `audit.audit_events` and `identity.auth_sessions`. **Default: `false`.** With it off, both columns are written as null. The switch stays so the brief 07 "access history" can be enabled once the brief 08 legal review clears it. Note: the S2 implementation defaults it to `true`; changing the default is part of the S4 delta.
+- `Audit:RecordClientInfo` controls IP address and user-agent storage in **both** `audit.audit_events` and `identity.auth_sessions`. **Default: `false`.** With it off, both columns are written as null. The switch stays so the brief 07 "access history" can be enabled once the brief 08 legal review clears it. The code already defaults to `false` (`AuditOptions.RecordClientInfo` and `appsettings.json`; fixed in the S0–S3 review fixes). The session-side write (S4) must honour the same switch.
 - When enabled, the IP comes from the single client-address resolver (ADR-0001 M1), never from a raw header. M7 (below) adds IP truncation before it may be enabled in production.
 
 ### Retention schedule (user decision)
@@ -96,3 +97,4 @@ Co-parent / multi-family support (drop the unique `UserId`, add family selection
 - 2026-11-27: Proposed by solution-architect. S1 (identity model, first migration) and S2 (Audit module) implemented.
 - 2026-11-27: User decisions: `Audit:RecordClientInfo` defaults to false for both audit rows and sessions until the brief 08 legal review clears it; retention 12 months audit, sessions 30 days, challenges and consumed refresh tokens 7 days; retention job as a pre-production gate.
 - 2026-11-27: security-privacy-reviewer findings incorporated: H2 reconciled (membership re-read on refresh replaces "next access token"); `family_role` added to the scoping contract; pre-production gates M7, M8, L1, L2, L3 recorded. Status set to Accepted.
+- 2026-11-27: Security re-review text fixes. X3: removed the stale note that the code defaults `Audit:RecordClientInfo` to true (it defaults to false). (b): explicit `family_role` ↔ `FamilyMembership.Role` mapping that fails closed on unknown values.

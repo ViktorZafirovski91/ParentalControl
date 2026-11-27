@@ -1,7 +1,7 @@
 # ADR-0003: API integration tests run against real PostgreSQL (Testcontainers)
 
 - Status: **Accepted** (2026-11-27). Open item, non-blocking: confirm the CI provider supports Docker (see Consequences).
-- Date: 2026-11-27 (proposed), 2026-11-27 (accepted; implemented in S0)
+- Date: 2026-11-27 (proposed), 2026-11-27 (accepted; implemented in S0), 2026-11-27 (security re-review fixes)
 - Related: brief 09 (API tests: authentication, authorization, validation, idempotency, rate limiting; security tests: token handling, access control), ADR-0001, ADR-0002, ADR-0004; `docs/decisions/auth-slice-plan.md`
 
 ## Context
@@ -23,7 +23,7 @@ The test project originally referenced `Microsoft.AspNetCore.Mvc.Testing` and `M
 
 Option 2, as a two-tier strategy.
 
-**Tier 1, unit tests (no DB, no host).** Pure logic, isolated behind small interfaces: refresh-token generation and hashing, the rotation decision (fresh / superseded-in-grace / reuse / expired / membership-invalid / locked) as a pure function of token, session, user, and membership state + `now`, TOTP verify + replay rule, recovery-code normalization, password validator, JWT claim composition, signing-key and CORS options validators, the client-address partition-key function (ADR-0001 M1). Uses `FakeTimeProvider` (`Microsoft.Extensions.TimeProvider.Testing`).
+**Tier 1, unit tests (no DB, no host).** Pure logic, isolated behind small interfaces: refresh-token generation and hashing, the rotation decision (fresh / superseded-in-grace / reuse / expired / membership-invalid; lockout is not an input, ADR-0001 X2) as a pure function of token, session, user, and membership state + `now`, TOTP verify + replay rule, recovery-code normalization, password validator, JWT claim composition, the `family_role` ↔ entity mapping, signing-key and CORS options validators, the client-address partition-key function (ADR-0001 M1). Uses `FakeTimeProvider` (`Microsoft.Extensions.TimeProvider.Testing`).
 
 **Tier 2, API integration tests.** `WebApplicationFactory<Program>` subclass (`ApiFactory`):
 - One Postgres container per test run (xUnit collection fixture `PostgresFixture`). Migrations are applied once with `Database.MigrateAsync()`, so the real migrations are tested.
@@ -35,12 +35,12 @@ Option 2, as a two-tier strategy.
 - The existing `HealthEndpointTests` keeps proving that the host starts **without** a database (it does not use the Postgres fixture).
 
 ### Security test harness (required by the ADR-0001/0002 acceptance criteria)
-- **Default client header**: the auth test client sends `X-Requested-With: fs-dashboard` by default. CSRF tests use a client without it.
+- **Default client header**: the auth test client sends `X-Requested-With: fs-dashboard` by default. CSRF tests use a client without it, and send small bodies so the 8 KB cap (413) never masks the CSRF result (ADR-0001 precedence 429 → 413 → CSRF 403).
 - **Remote address injection**: TestServer has no real socket peer. A test-only `IStartupFilter` registered in `ConfigureTestServices` sets `HttpContext.Connection.RemoteIpAddress` from a test-only header (`X-Test-Remote-Ip`) **before** `UseForwardedHeaders` runs. That lets the forwarded-headers tests (spoofed `X-Forwarded-For` from an unlisted peer, honoured header from a listed proxy, IPv6 /64 grouping) run in-process. The filter and header exist only in the test assembly and must never be referenced from the API project.
-- **Token forging helper**: builds JWTs for the H3 negative tests (`alg: none`, wrong key, HS512, wrong `iss`/`aud`, missing `exp`, unknown/missing `kid`, past timestamps). It lives in the test project only.
+- **Token forging helper**: builds JWTs for the H3 negative tests (`alg: none`, wrong key, HS512, wrong `iss`/`aud`, missing `exp`, unknown/missing `kid`, past timestamps, unknown or missing `family_role`). It lives in the test project only.
 - **MFA-enabled user seeding**: before S6 exists, the H1 test seeds a user through `UserManager` with `TwoFactorEnabled = true` and a secret protected by the host's own `IDataProtectionProvider`.
 - **MFA probe endpoint**: until real `ParentMfa` endpoints exist, a test-only startup filter maps `GET /__test/mfa-probe` with no explicit policy, so it inherits the fallback policy. It is used to assert 403 `mfa_required` for `pwd`-only tokens.
-- **Endpoint enumeration**: a test resolves `EndpointDataSource` from the host and checks every endpoint's authorization metadata against the ADR-0002 allow-list (the probe endpoint is excluded).
+- **Endpoint enumeration (C1)**: a test resolves `EndpointDataSource` from the host and computes the **effective** policy of every endpoint, Minimal API and `MapControllers` alike, as the authorization middleware does (`IAllowAnonymous` → anonymous; else `AuthorizationPolicy.CombineAsync` over `IAuthorizeData` and `AuthorizationPolicy` metadata; null → `FallbackPolicy`). It asserts on requirements, not names: `AllowAnonymous` only on the anonymous auth endpoints and `/health`; the `Parent` policy only on the ADR-0002 `Parent` allow-list; every other endpoint carries the MFA requirement. It also asserts that `AuthorizationOptions.DefaultPolicy` and `FallbackPolicy` are both `ParentMfa`, which is what makes a bare `[Authorize]` count as `ParentMfa`. The probe endpoint is excluded. Full rules: ADR-0001 "Authorization policies".
 - **Startup-guard tests**: build the host with environment `Production` and deliberately incomplete config (signing key, forwarded-headers mode, CORS origins, Data Protection path), then assert that startup fails with an options-validation error and that the error message contains no secret value.
 
 **Removed** the `Microsoft.EntityFrameworkCore.Sqlite` package from the test project. **Added** `Testcontainers.PostgreSql` and `Microsoft.Extensions.TimeProvider.Testing` (done in S0, DEVLOG 2026-11-27).
@@ -62,3 +62,4 @@ CI without Docker and no hosted Postgres service, or a suite so large that conta
 ## Review log
 - 2026-11-27: Proposed by solution-architect. Implemented in S0 (PostgresFixture, ApiFactory, CapturingLoggerProvider; 74 tests green).
 - 2026-11-27: Security-privacy review: added the security test harness needed for H1, H2, H3, M1, M3, and M4 and for the mandatory-MFA enforcement tests (remote-IP injection, token forging, MFA probe endpoint, endpoint enumeration, startup-guard tests). `Audit:RecordClientInfo` defaults to false in tests to match the user decision. Status set to Accepted.
+- 2026-11-27: Security re-review fixes. C1: enumeration test defined on the effective policy (including `MapControllers`) and on requirements; `DefaultPolicy`/`FallbackPolicy` pinning asserted. C2: CSRF tests use small bodies. X2: lockout removed from the rotation-decision inputs. (b): `family_role` mapping unit tests and forged unknown-role tokens.

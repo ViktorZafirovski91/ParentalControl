@@ -6,6 +6,7 @@ namespace FamilySafety.Api.Modules.Identity.RateLimiting;
 public static class AuthRateLimitPolicies
 {
     public const string Register = "auth-register";
+    public const string Login = "auth-login";
 }
 
 public sealed class FixedWindowLimit
@@ -15,12 +16,23 @@ public sealed class FixedWindowLimit
     public TimeSpan Window { get; set; }
 }
 
+public sealed class SlidingWindowLimit
+{
+    public int PermitLimit { get; set; }
+
+    public TimeSpan Window { get; set; }
+
+    public int SegmentsPerWindow { get; set; }
+}
+
 /// <summary>Bound from <c>Auth:RateLimits</c>. Defaults follow ADR-0001; tests lower or raise them.</summary>
 public sealed class AuthRateLimitOptions
 {
     public const string SectionPath = "Auth:RateLimits";
 
     public FixedWindowLimit Register { get; set; } = new() { PermitLimit = 5, Window = TimeSpan.FromHours(1) };
+
+    public SlidingWindowLimit Login { get; set; } = new() { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), SegmentsPerWindow = 6 };
 }
 
 /// <summary>Validates nested limits, which data annotations would not reach.</summary>
@@ -30,6 +42,7 @@ internal sealed class AuthRateLimitOptionsValidator : IValidateOptions<AuthRateL
     {
         var failures = new List<string>();
         Check(nameof(options.Register), options.Register, failures);
+        Check(nameof(options.Login), options.Login, failures);
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
     }
 
@@ -41,12 +54,32 @@ internal sealed class AuthRateLimitOptionsValidator : IValidateOptions<AuthRateL
             return;
         }
 
-        if (limit.PermitLimit < 1)
+        CheckCommon(policy, limit.PermitLimit, limit.Window, failures);
+    }
+
+    private static void Check(string policy, SlidingWindowLimit? limit, List<string> failures)
+    {
+        if (limit is null)
+        {
+            failures.Add($"{AuthRateLimitOptions.SectionPath}:{policy} is required.");
+            return;
+        }
+
+        CheckCommon(policy, limit.PermitLimit, limit.Window, failures);
+        if (limit.SegmentsPerWindow < 1)
+        {
+            failures.Add($"{AuthRateLimitOptions.SectionPath}:{policy}:SegmentsPerWindow must be at least 1.");
+        }
+    }
+
+    private static void CheckCommon(string policy, int permitLimit, TimeSpan window, List<string> failures)
+    {
+        if (permitLimit < 1)
         {
             failures.Add($"{AuthRateLimitOptions.SectionPath}:{policy}:PermitLimit must be at least 1.");
         }
 
-        if (limit.Window <= TimeSpan.Zero)
+        if (window <= TimeSpan.Zero)
         {
             failures.Add($"{AuthRateLimitOptions.SectionPath}:{policy}:Window must be positive.");
         }

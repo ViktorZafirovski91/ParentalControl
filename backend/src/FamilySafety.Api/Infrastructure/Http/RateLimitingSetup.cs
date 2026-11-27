@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading.RateLimiting;
+using FamilySafety.Api.Infrastructure.Network;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 
@@ -21,10 +22,17 @@ public static class RateLimitingSetup
             options.OnRejected = async (context, cancellationToken) =>
             {
                 var http = context.HttpContext;
-                if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+                var hasRetryAfter = context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter);
+                if (!hasRetryAfter && http.Items[RetryAfterFallbackKey] is TimeSpan fallback)
+                {
+                    retryAfter = fallback;
+                    hasRetryAfter = true;
+                }
+
+                if (hasRetryAfter)
                 {
                     http.Response.Headers.RetryAfter =
-                        ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
+                        Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
                 }
 
                 var problem = new ProblemDetails
@@ -43,12 +51,20 @@ public static class RateLimitingSetup
 
     public const string UnknownClientKey = "unknown-client";
 
+    private static readonly object RetryAfterFallbackKey = new();
+
     /// <summary>
-    /// Partition key for per-client limits, from <c>Connection.RemoteIpAddress</c>. The key stays in memory
-    /// and is never logged. TODO (deployment gate): behind a reverse proxy this is the proxy's address, so every
-    /// client shares one bucket, until ForwardedHeaders with KnownProxies/KnownNetworks is configured.
+    /// Limiters whose leases carry no RetryAfter metadata (the sliding window) record a conservative wait here
+    /// from their partition factory, so every 429 still sends <c>Retry-After</c> (ADR-0001 error model).
     /// </summary>
-    public static string ClientPartitionKey(HttpContext http) => ClientPartitionKey(http.Connection.RemoteIpAddress);
+    public static void SetRetryAfterFallback(HttpContext http, TimeSpan retryAfter) => http.Items[RetryAfterFallbackKey] = retryAfter;
+
+    /// <summary>
+    /// Partition key for per-client limits, from the single client-address resolver (<see cref="ClientAddress"/>,
+    /// ADR-0001 M1): the socket peer, or the address reported by a trusted proxy when
+    /// <c>Network:ForwardedHeaders:Mode</c> is <c>TrustedProxies</c>. The key stays in memory and is never logged.
+    /// </summary>
+    public static string ClientPartitionKey(HttpContext http) => ClientPartitionKey(ClientAddress.Resolve(http));
 
     /// <summary>
     /// IPv4 addresses (including IPv4-mapped IPv6, as seen on dual-stack sockets) key on the full address.
@@ -57,14 +73,10 @@ public static class RateLimitingSetup
     /// </summary>
     public static string ClientPartitionKey(IPAddress? address)
     {
+        address = ClientAddress.Normalize(address);
         if (address is null)
         {
             return UnknownClientKey;
-        }
-
-        if (address.IsIPv4MappedToIPv6)
-        {
-            address = address.MapToIPv4();
         }
 
         if (address.AddressFamily != AddressFamily.InterNetworkV6)

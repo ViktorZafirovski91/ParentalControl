@@ -2,6 +2,7 @@ using FamilySafety.Api.Infrastructure.Persistence;
 using FamilySafety.Api.Modules.Audit;
 using FamilySafety.Api.Modules.Identity.Domain;
 using FamilySafety.Api.Modules.Identity.Persistence;
+using FamilySafety.Api.Modules.Identity.Sessions;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 
@@ -9,7 +10,7 @@ namespace FamilySafety.Api.Modules.Identity.Registration;
 
 public abstract record RegistrationOutcome
 {
-    public sealed record Registered(Guid UserId, Guid FamilyId) : RegistrationOutcome;
+    public sealed record Registered(Guid UserId, Guid FamilyId, IssuedSession Session) : RegistrationOutcome;
 
     public sealed record EmailAlreadyRegistered : RegistrationOutcome;
 
@@ -19,16 +20,17 @@ public abstract record RegistrationOutcome
 
 /// <summary>
 /// Creates a parent account with its family and Owner membership, plus the <c>auth.registered</c> audit event,
-/// in one transaction (ADR-0004). Session and token issuance are added in a later slice.
+/// and a pre-enrollment session with its first refresh token, in one transaction (ADR-0004).
 /// </summary>
 public sealed class ParentRegistration(
     AppDbContext db,
     UserManager<ParentUser> userManager,
+    SessionIssuer sessionIssuer,
     IAuditLog auditLog,
     TimeProvider timeProvider,
     ILogger<ParentRegistration> logger)
 {
-    public const string AuditEventType = "auth.registered";
+    public const string AuditEventType = AuthAuditEvents.Registered;
 
     private static readonly HashSet<string> DuplicateCodes = new(StringComparer.Ordinal)
     {
@@ -71,18 +73,22 @@ public sealed class ParentRegistration(
             Role = FamilyRole.Owner,
             CreatedAt = now,
         });
+        // Registration leads straight into enrollment (ADR-0002): a pre-enrollment session in the same transaction.
+        var issued = sessionIssuer.CreatePreEnrollmentSession(user.Id, family.Id, FamilyRole.Owner);
         auditLog.Record(new AuditEntry(AuditEventType, AuditOutcome.Success)
         {
             ActorType = AuditActorType.Parent,
             ActorUserId = user.Id,
             FamilyId = family.Id,
+            SessionId = issued.Session.Id,
         });
 
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         IdentityLog.ParentRegistered(logger, user.Id, family.Id);
-        return new RegistrationOutcome.Registered(user.Id, family.Id);
+        IdentityLog.RegistrationSessionIssued(logger, user.Id, issued.Session.Id);
+        return new RegistrationOutcome.Registered(user.Id, family.Id, issued);
     }
 
     private RegistrationOutcome Rejected(IEnumerable<IdentityError> identityErrors)

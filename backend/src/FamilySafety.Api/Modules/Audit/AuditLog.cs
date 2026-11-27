@@ -1,4 +1,5 @@
 using System.Text.Json;
+using FamilySafety.Api.Infrastructure.Network;
 using FamilySafety.Api.Infrastructure.Persistence;
 using FamilySafety.Api.Modules.Audit.Domain;
 using Microsoft.Extensions.Options;
@@ -47,7 +48,7 @@ internal sealed class AuditLog(
             ActorUserId = entry.ActorUserId,
             FamilyId = entry.FamilyId,
             SessionId = entry.SessionId,
-            IpAddress = http?.Connection.RemoteIpAddress,
+            IpAddress = http is null ? null : ClientAddress.Resolve(http),
             UserAgent = string.IsNullOrEmpty(userAgent) ? null : Truncate(userAgent, AuditEvent.UserAgentMaxLength),
             Data = entry.Data is { Count: > 0 } data ? JsonSerializer.Serialize(data) : "{}",
             SchemaVersion = AuditEvent.CurrentSchemaVersion,

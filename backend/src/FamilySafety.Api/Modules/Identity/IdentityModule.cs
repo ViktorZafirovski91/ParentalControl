@@ -2,33 +2,68 @@ using System.Threading.RateLimiting;
 using FamilySafety.Api.Infrastructure.Http;
 using FamilySafety.Api.Infrastructure.Options;
 using FamilySafety.Api.Infrastructure.Persistence;
+using FamilySafety.Api.Modules.Identity.Authorization;
 using FamilySafety.Api.Modules.Identity.Domain;
+using FamilySafety.Api.Modules.Identity.Endpoints;
+using FamilySafety.Api.Modules.Identity.Lockout;
+using FamilySafety.Api.Modules.Identity.Login;
 using FamilySafety.Api.Modules.Identity.Passwords;
 using FamilySafety.Api.Modules.Identity.RateLimiting;
 using FamilySafety.Api.Modules.Identity.Registration;
+using FamilySafety.Api.Modules.Identity.Sessions;
+using FamilySafety.Api.Modules.Identity.Tokens;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace FamilySafety.Api.Modules.Identity;
 
 public static class IdentityModule
 {
+    /// <summary>Preflight responses may be cached this long (ADR-0001 M4).</summary>
+    public static readonly TimeSpan CorsPreflightMaxAge = TimeSpan.FromMinutes(10);
+
     public static IServiceCollection AddIdentityModule(this IServiceCollection services)
     {
         services.AddValidatedOptions<AuthRateLimitOptions, AuthRateLimitOptionsValidator>(AuthRateLimitOptions.SectionPath);
+        services.AddValidatedOptions<AuthOptions, AuthOptionsValidator>(AuthOptions.SectionPath);
 
+        // No AddSignInManager (ADR-0001 H1): its password check calls a TwoFactorRememberMe cookie scheme this
+        // host does not have, which throws for every MFA user. The password step lives on UserManager.
         services.AddIdentityCore<ParentUser>(ConfigureIdentity)
-            .AddSignInManager()
             .AddEntityFrameworkStores<AppDbContext>()
             .AddPasswordValidator<PasswordPolicyValidator>();
 
-        // SignInManager depends on the authentication services; schemes are added with token issuance.
-        services.AddAuthentication();
-
+        services.AddSingleton<SigningKeyRing>();
+        services.AddSingleton<AccessTokenIssuer>();
+        services.AddScoped<SessionIssuer>();
         services.AddScoped<ParentRegistration>();
+        services.AddScoped<ParentLogin>();
+        services.AddSingleton<DummyPasswordHash>();
+        services.AddScoped<AccountAttemptGuard>();
+        services.AddOptions<AccountAttemptOptions>();
+        services.AddScoped<ICurrentParent, CurrentParent>();
+
+        services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
+        services.AddSingleton<IConfigureOptions<JwtBearerOptions>, JwtBearerOptionsSetup>();
+        services.AddAuthorization(AuthPolicies.Configure);
+        services.Replace(ServiceDescriptor.Singleton<IAuthorizationMiddlewareResultHandler, MfaRequiredResultHandler>());
+
+        services.AddCors();
+        services.AddOptions<CorsOptions>().Configure<IOptions<AuthOptions>>((cors, auth) =>
+            cors.AddDefaultPolicy(policy => policy
+                .WithOrigins([.. auth.Value.Cors.AllowedOrigins])
+                .AllowCredentials()
+                .WithHeaders("Authorization", "Content-Type", CsrfProtection.HeaderName)
+                .WithMethods(HttpMethods.Get, HttpMethods.Post)
+                .SetPreflightMaxAge(CorsPreflightMaxAge)));
 
         services.Configure<RateLimiterOptions>(options =>
+        {
             options.AddPolicy(AuthRateLimitPolicies.Register, http =>
             {
                 var limit = http.RequestServices.GetRequiredService<IOptions<AuthRateLimitOptions>>().Value.Register;
@@ -40,9 +75,33 @@ public static class IdentityModule
                         Window = limit.Window,
                         QueueLimit = 0,
                     });
-            }));
+            });
+            options.AddPolicy(AuthRateLimitPolicies.Login, http =>
+            {
+                var limit = http.RequestServices.GetRequiredService<IOptions<AuthRateLimitOptions>>().Value.Login;
+
+                // Sliding-window leases carry no RetryAfter metadata; the full window is the conservative wait.
+                RateLimitingSetup.SetRetryAfterFallback(http, limit.Window);
+                return RateLimitPartition.GetSlidingWindowLimiter(
+                    RateLimitingSetup.ClientPartitionKey(http),
+                    _ => new SlidingWindowRateLimiterOptions
+                    {
+                        PermitLimit = limit.PermitLimit,
+                        Window = limit.Window,
+                        SegmentsPerWindow = limit.SegmentsPerWindow,
+                        QueueLimit = 0,
+                    });
+            });
+        });
 
         return services;
+    }
+
+    public static IEndpointRouteBuilder MapIdentityEndpoints(this IEndpointRouteBuilder app)
+    {
+        app.MapAuthEndpoints();
+        app.MapMeEndpoints();
+        return app;
     }
 
     private static void ConfigureIdentity(IdentityOptions options)
