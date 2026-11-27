@@ -9,6 +9,8 @@ public sealed class AuthOptionsValidator(IHostEnvironment environment) : IValida
 
     public static readonly TimeSpan MaxAccessTokenLifetime = TimeSpan.FromHours(1);
 
+    public static readonly TimeSpan MaxRotationGracePeriod = TimeSpan.FromSeconds(60);
+
     public ValidateOptionsResult Validate(string? name, AuthOptions options)
     {
         var failures = new List<string>();
@@ -50,6 +52,12 @@ public sealed class AuthOptionsValidator(IHostEnvironment environment) : IValida
             {
                 failures.Add("Auth:Session:PreEnrollmentLifetime must not exceed AbsoluteLifetime.");
             }
+        }
+
+        // A bare "15" binds as 15 days, which would turn the grace window into a reuse-detection hole.
+        if (session.RotationGracePeriod < TimeSpan.Zero || session.RotationGracePeriod > MaxRotationGracePeriod)
+        {
+            failures.Add("Auth:Session:RotationGracePeriod must be between 00:00:00 and 00:01:00 (hh:mm:ss).");
         }
 
         failures.AddRange(CorsOriginRules.Validate(options.Cors?.AllowedOrigins, environment.IsDevelopment()));

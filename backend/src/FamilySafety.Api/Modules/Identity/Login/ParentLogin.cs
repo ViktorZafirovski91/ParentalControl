@@ -43,10 +43,16 @@ public sealed class DummyPasswordHash
 }
 
 /// <summary>
-/// The password step of login on <see cref="UserManager{TUser}"/> only, in the ADR-0001 H1 order. SignInManager
+/// The password step of login on <see cref="UserManager{TUser}"/> data only, in the ADR-0001 H1 order. SignInManager
 /// is deliberately not used: it calls a TwoFactorRememberMe cookie scheme this host does not have.
-/// For a known account the lockout check, the password check, and the counter update run under the per-user row
-/// lock of <see cref="AccountAttemptGuard"/>, so parallel guesses are all counted and never fail with 500.
+/// <para>
+/// The password is verified first, with no transaction, lock, or open connection (PBKDF2 takes tens of
+/// milliseconds; holding a pooled connection through it would let a guessing burst exhaust the pool). Only then
+/// does <see cref="AccountAttemptGuard"/> take the per-user row lock for the few statements that decide the
+/// outcome: credential unchanged, lockout check, count or reset, session or challenge, audit. A locked account
+/// answers 423 whatever the verification said and is not counted further. After verification every write uses
+/// <see cref="CancellationToken.None"/>, so a client abort cannot leave an attempt uncounted.
+/// </para>
 /// The access-failed count is reset only at full authentication, never when an MFA step is still pending.
 /// </summary>
 public sealed class ParentLogin(
@@ -62,8 +68,8 @@ public sealed class ParentLogin(
 {
     public static readonly TimeSpan MfaChallengeLifetime = TimeSpan.FromMinutes(5);
 
-    /// <summary>Audit reason when the per-user lock could not be taken; the attempt fails closed as 401.</summary>
-    public const string ContendedReason = "contended";
+    /// <summary>Verify-then-lock rounds before failing closed when the credential keeps changing underneath.</summary>
+    private const int MaxVerificationRounds = 2;
 
     /// <param name="rawEmail">As submitted; normalized here with the registration rules.</param>
     /// <param name="password">Non-empty (checked by the endpoint).</param>
@@ -78,41 +84,66 @@ public sealed class ParentLogin(
         if (user is null || password.Length > PasswordPolicy.MaxLength)
         {
             passwordHasher.VerifyHashedPassword(dummyHash.User, dummyHash.Get(passwordHasher), password);
-            await RecordFailureAsync(user?.Id, user is null
-                ? AuthAuditEvents.LoginFailedReasons.UnknownAccount
-                : AuthAuditEvents.LoginFailedReasons.BadPassword, cancellationToken);
+            await RecordFailureAsync(user?.Id, password.Length > PasswordPolicy.MaxLength
+                ? AuthAuditEvents.LoginFailedReasons.PasswordTooLong
+                : AuthAuditEvents.LoginFailedReasons.UnknownAccount, CancellationToken.None);
             return new LoginOutcome.InvalidCredentials();
         }
 
         try
         {
-            return await AttemptAsync(user, password, cancellationToken);
+            for (var round = 1; round <= MaxVerificationRounds; round++)
+            {
+                // 2. Verify outside any transaction (one hash verification per round).
+                var snapshot = CredentialSnapshot.Of(user);
+                var verification = Verify(user, password);
+
+                // 3. Lock, re-read, decide. From here on the attempt must complete, so no cancellation.
+                await using var attempt = await attemptGuard.BeginAsync(user, snapshot, CancellationToken.None);
+                if (attempt is not null)
+                {
+                    return await DecideAsync(attempt, password, verification);
+                }
+            }
+
+            throw new AccountAttemptContendedException();
         }
         catch (AccountAttemptContendedException)
         {
             // Fail closed: no session, no free attempt, no 500. 401 (not 423) keeps it enumeration-safe.
             db.ChangeTracker.Clear();
-            await RecordFailureAsync(user.Id, ContendedReason, cancellationToken);
+            await RecordFailureAsync(user.Id, AuthAuditEvents.LoginFailedReasons.Contended, CancellationToken.None);
             return new LoginOutcome.InvalidCredentials();
         }
     }
 
-    private async Task<LoginOutcome> AttemptAsync(ParentUser user, string password, CancellationToken cancellationToken)
+    private PasswordVerificationResult Verify(ParentUser user, string password)
     {
-        await using var attempt = await attemptGuard.BeginAsync(user, cancellationToken);
+        if (user.PasswordHash is null)
+        {
+            passwordHasher.VerifyHashedPassword(dummyHash.User, dummyHash.Get(passwordHasher), password);
+            return PasswordVerificationResult.Failed;
+        }
 
-        // 2. Lockout before the password, so a locked account never confirms a correct password or counts more.
+        return passwordHasher.VerifyHashedPassword(user, user.PasswordHash, password);
+    }
+
+    private async Task<LoginOutcome> DecideAsync(AccountAttemptScope attempt, string password, PasswordVerificationResult verification)
+    {
+        var none = CancellationToken.None;
+        var user = attempt.User;
+
+        // Lockout first: a locked account never confirms a correct password and is not counted further.
         if (attempt.IsLockedOut)
         {
             RecordLoginFailed(user.Id, AuthAuditEvents.LoginFailedReasons.Locked);
-            await attempt.CommitAsync(cancellationToken);
+            await attempt.CommitAsync(none);
             return new LoginOutcome.Locked(attempt.RetryAfterSeconds);
         }
 
-        // 3. Password (one hash verification).
-        if (!await userManager.CheckPasswordAsync(user, password))
+        if (verification == PasswordVerificationResult.Failed)
         {
-            var failure = await attempt.RecordFailureAsync(cancellationToken);
+            var failure = await attempt.RecordFailureAsync(none);
             if (failure.LockoutStarted)
             {
                 auditLog.Record(new AuditEntry(AuthAuditEvents.LockoutStarted, AuditOutcome.Failure)
@@ -122,32 +153,38 @@ public sealed class ParentLogin(
                     ActorUserId = user.Id,
                     Data = new Dictionary<string, object?> { [AuditDataKeys.RetryAfterSeconds] = failure.RetryAfterSeconds },
                 });
-                await attempt.CommitAsync(cancellationToken);
+                await attempt.CommitAsync(none);
                 IdentityLog.LockoutStarted(logger, user.Id);
                 return new LoginOutcome.Locked(failure.RetryAfterSeconds);
             }
 
             RecordLoginFailed(user.Id, AuthAuditEvents.LoginFailedReasons.BadPassword);
-            await attempt.CommitAsync(cancellationToken);
+            await attempt.CommitAsync(none);
             return new LoginOutcome.InvalidCredentials();
         }
 
-        // 4a. MFA enrolled: second factor pending. The access-failed count is NOT reset here (H1).
+        if (verification == PasswordVerificationResult.SuccessRehashNeeded)
+        {
+            // Rare (hasher settings changed). One extra hash under the lock keeps the stored hash current.
+            await attempt.UpdatePasswordHashAsync(passwordHasher.HashPassword(user, password), none);
+        }
+
+        // MFA enrolled: second factor pending. The access-failed count is NOT reset here (H1).
         if (user.TwoFactorEnabled)
         {
             var (token, challenge) = AddMfaChallenge(user);
-            await attempt.CommitAsync(cancellationToken);
+            await attempt.CommitAsync(none);
             IdentityLog.MfaChallengeIssued(logger, user.Id, challenge.Id);
             return new LoginOutcome.MfaRequired(token, challenge.ExpiresAt);
         }
 
-        // 4b. Not enrolled yet (registration or abandoned enrollment): full authentication of a pre-enrollment
-        //     session (ADR-0002). Counter reset, session, and audit commit together, under the same lock.
+        // Not enrolled yet (registration or abandoned enrollment): full authentication of a pre-enrollment
+        // session (ADR-0002). Counter reset, session, and audit commit together, under the same lock.
         var membership = await db.Set<FamilyMembership>().AsNoTracking()
-            .SingleOrDefaultAsync(m => m.UserId == user.Id, cancellationToken)
+            .SingleOrDefaultAsync(m => m.UserId == user.Id, none)
             ?? throw new InvalidOperationException("Parent account has no family membership.");
 
-        await attempt.ResetFailuresAsync(cancellationToken);
+        await attempt.ResetFailuresAsync(none);
         var issued = sessionIssuer.CreatePreEnrollmentSession(user.Id, membership.FamilyId, membership.Role);
         auditLog.Record(new AuditEntry(AuthAuditEvents.LoginSucceeded, AuditOutcome.Success)
         {
@@ -157,7 +194,7 @@ public sealed class ParentLogin(
             SessionId = issued.Session.Id,
             Data = new Dictionary<string, object?> { [AuditDataKeys.Method] = "pwd" },
         });
-        await attempt.CommitAsync(cancellationToken);
+        await attempt.CommitAsync(none);
 
         IdentityLog.LoginSucceeded(logger, user.Id, issued.Session.Id);
         return new LoginOutcome.Authenticated(issued, MfaEnrollmentRequired: true);

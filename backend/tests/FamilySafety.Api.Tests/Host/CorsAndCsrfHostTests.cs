@@ -99,6 +99,27 @@ public sealed class CorsAndCsrfHostTests(NoDatabaseApiFactory factory) : IClassF
     }
 
     [Fact]
+    public async Task Refresh_and_logout_share_the_auth_refresh_limit()
+    {
+        await using var limited = new ApiFactory(ApiFactory.UnreachableDatabase, new Dictionary<string, string?>
+        {
+            ["Auth:RateLimits:Refresh:PermitLimit"] = "3",
+            ["Auth:RateLimits:Refresh:Window"] = "00:01:00",
+        });
+        var client = limited.CreateManualCookieClient();
+
+        // No cookie: answered without a database (401 invalid_refresh_token / 204 logout), but counted.
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.RefreshAsync(null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.RefreshAsync(null)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostWithCookieAsync(RefreshTestData.LogoutRoute, null)).StatusCode);
+        var rejected = await client.RefreshAsync(null);
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, rejected.StatusCode);
+        Assert.NotNull(rejected.Headers.RetryAfter);
+        Assert.Equal(ProblemCodes.RateLimited, (await rejected.ReadJsonAsync()).GetProperty("code").GetString());
+    }
+
+    [Fact]
     public async Task Login_validation_failures_are_400_with_codes_and_no_store()
     {
         var response = await factory.CreateApiClient().LoginAsync(null, "");

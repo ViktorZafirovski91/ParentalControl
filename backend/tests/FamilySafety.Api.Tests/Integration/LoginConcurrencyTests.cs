@@ -5,7 +5,8 @@ using FamilySafety.Api.Infrastructure.Persistence;
 using FamilySafety.Api.Modules.Audit.Domain;
 using FamilySafety.Api.Modules.Identity.Domain;
 using FamilySafety.Api.Modules.Identity.Lockout;
-using FamilySafety.Api.Modules.Identity.Login;
+using FamilySafety.Api.Modules.Identity;
+using FamilySafety.Api.Modules.Identity.Persistence;
 using FamilySafety.Api.Tests.Infrastructure;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.TestHost;
@@ -78,6 +79,14 @@ public class LoginConcurrencyTests(PostgresFixture postgres)
 
         Assert.All(responses, r => Assert.Contains(r.StatusCode, new[] { HttpStatusCode.OK, HttpStatusCode.Unauthorized }));
         Assert.Equal(3, responses.Count(r => r.StatusCode == HttpStatusCode.OK));
+
+        // Attempts are serialized, so the final counter equals the wrong guesses committed after the last
+        // success, in the order their audit rows were written under the lock.
+        var (userId, count, _) = await UserStateAsync(email);
+        var lastSuccess = (await AuditAsync(userId, "auth.login.succeeded")).Max(e => e.OccurredAt);
+        var failuresAfter = (await AuditAsync(userId, "auth.login.failed")).Count(e => e.OccurredAt > lastSuccess);
+        Assert.Equal(failuresAfter, count);
+        Assert.InRange(count, 0, 5);
     }
 
     [Fact]
@@ -106,7 +115,7 @@ public class LoginConcurrencyTests(PostgresFixture postgres)
         Assert.Null(response.RefreshCookieHeader());
         await blocker.RollbackAsync();
 
-        Assert.Contains(await AuditAsync(userId, "auth.login.failed"), e => e.Data.Contains(ParentLogin.ContendedReason, StringComparison.Ordinal));
+        Assert.Contains(await AuditAsync(userId, "auth.login.failed"), e => e.Data.Contains(AuthAuditEvents.LoginFailedReasons.Contended, StringComparison.Ordinal));
         Assert.Empty(await AuditAsync(userId, "auth.login.succeeded"));
     }
 
@@ -143,13 +152,18 @@ public class LoginConcurrencyTests(PostgresFixture postgres)
 
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
         Assert.Equal(ProblemCodes.InvalidCredentials, (await response.ReadJsonAsync()).GetProperty("code").GetString());
-        Assert.Equal(0, (await UserStateAsync(email)).Count);
+        var (userId, count, _) = await UserStateAsync(email);
+        Assert.Equal(0, count);
+        var audit = Assert.Single(await AuditAsync(userId, "auth.login.failed"));
+        Assert.Contains(AuthAuditEvents.LoginFailedReasons.PasswordTooLong, audit.Data, StringComparison.Ordinal);
     }
 
     [Fact]
     public async Task Lockout_follows_the_injected_clock()
     {
-        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow);
+        // Far from real time, so the test fails if anything consults the system clock instead of the injected one.
+        var start = DateTimeOffset.UtcNow.AddDays(-30);
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(start);
         await using var factory = postgres.Factory.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<TimeProvider>(clock)));
         var client = factory.CreateApiClient();
         var (email, password, _) = await client.RegisterParentAsync();
@@ -159,10 +173,85 @@ public class LoginConcurrencyTests(PostgresFixture postgres)
         }
 
         Assert.Equal((HttpStatusCode)423, (await client.LoginAsync(email, password)).StatusCode);
+        var (_, _, lockoutEnd) = await UserStateAsync(email);
+        Assert.NotNull(lockoutEnd);
+        Assert.InRange(lockoutEnd!.Value - (start + TimeSpan.FromMinutes(15)), -TimeSpan.FromMilliseconds(1), TimeSpan.FromMilliseconds(1)); // Postgres stores microseconds
 
         clock.Advance(TimeSpan.FromMinutes(15) + TimeSpan.FromSeconds(1));
 
         Assert.Equal(HttpStatusCode.OK, (await client.LoginAsync(email, password)).StatusCode);
+    }
+
+    [Fact]
+    public async Task No_connection_or_transaction_is_held_while_the_password_is_hashed()
+    {
+        var probes = new List<(System.Data.ConnectionState State, bool InTransaction)>();
+        await using var factory = postgres.Factory.WithWebHostBuilder(b => b.ConfigureTestServices(s =>
+            s.Replace(ServiceDescriptor.Scoped<IPasswordHasher<ParentUser>>(sp =>
+                new ConnectionProbeHasher(sp.GetRequiredService<AppDbContext>(), probes)))));
+        var client = factory.CreateApiClient();
+        var (email, password, _) = await client.RegisterParentAsync();
+        lock (probes)
+        {
+            probes.Clear();
+        }
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.LoginAsync(email, "Wrong-password-1234")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.LoginAsync(email, password)).StatusCode);
+
+        lock (probes)
+        {
+            Assert.Equal(2, probes.Count);
+            Assert.All(probes, p =>
+            {
+                Assert.Equal(System.Data.ConnectionState.Closed, p.State);
+                Assert.False(p.InTransaction);
+            });
+        }
+    }
+
+    [Fact]
+    public async Task A_user_with_lockout_disabled_is_still_locked_and_a_warning_is_logged()
+    {
+        await using var factory = postgres.CreateFactory(new Dictionary<string, string?>());
+        var client = factory.CreateApiClient();
+        var (email, password, _) = await client.RegisterParentAsync();
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var normalized = email.ToUpperInvariant();
+            await scope.ServiceProvider.GetRequiredService<AppDbContext>().Users.Where(u => u.NormalizedEmail == normalized)
+                .ExecuteUpdateAsync(s => s.SetProperty(u => u.LockoutEnabled, false));
+        }
+
+        for (var i = 0; i < 9; i++)
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, (await client.LoginAsync(email, "Wrong-password-1234")).StatusCode);
+        }
+
+        Assert.Equal((HttpStatusCode)423, (await client.LoginAsync(email, "Wrong-password-1234")).StatusCode);
+        Assert.Equal((HttpStatusCode)423, (await client.LoginAsync(email, password)).StatusCode);
+        Assert.Contains(factory.Logs.Records, r => r.EventId.Id == 1015);
+    }
+
+    /// <summary>Records whether the request's DbContext holds a connection or transaction during verification.</summary>
+    private sealed class ConnectionProbeHasher(AppDbContext db, List<(System.Data.ConnectionState, bool)> probes) : IPasswordHasher<ParentUser>
+    {
+        private readonly PasswordHasher<ParentUser> _inner = new();
+
+        public string HashPassword(ParentUser user, string password) => _inner.HashPassword(user, password);
+
+        public PasswordVerificationResult VerifyHashedPassword(ParentUser user, string hashedPassword, string providedPassword)
+        {
+            if (user.Id != Guid.Empty)
+            {
+                lock (probes)
+                {
+                    probes.Add((db.Database.GetDbConnection().State, db.Database.CurrentTransaction is not null));
+                }
+            }
+
+            return _inner.VerifyHashedPassword(user, hashedPassword, providedPassword);
+        }
     }
 
     /// <summary>Wraps the real hasher and counts verifications (the decorator is shared across scopes on purpose).</summary>

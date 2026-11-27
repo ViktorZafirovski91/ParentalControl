@@ -56,6 +56,8 @@ public class ApiFactory(string connectionString, IReadOnlyDictionary<string, str
         ["Auth:RateLimits:Login:PermitLimit"] = "100000",
         ["Auth:RateLimits:Login:Window"] = "00:01:00",
         ["Auth:RateLimits:Login:SegmentsPerWindow"] = "6",
+        ["Auth:RateLimits:Refresh:PermitLimit"] = "100000",
+        ["Auth:RateLimits:Refresh:Window"] = "00:01:00",
         ["Logging:LogLevel:Default"] = "Debug",
         ["Logging:LogLevel:Microsoft"] = "Debug",
         ["Logging:LogLevel:Microsoft.AspNetCore"] = "Debug",

@@ -41,11 +41,18 @@ public static class IdentityModule
         services.AddSingleton<SigningKeyRing>();
         services.AddSingleton<AccessTokenIssuer>();
         services.AddScoped<SessionIssuer>();
+        services.AddScoped<SessionRevocation>();
+        services.AddScoped<SessionRefresh>();
+        services.AddScoped<ParentLogout>();
         services.AddScoped<ParentRegistration>();
         services.AddScoped<ParentLogin>();
         services.AddSingleton<DummyPasswordHash>();
         services.AddScoped<AccountAttemptGuard>();
-        services.AddOptions<AccountAttemptOptions>();
+        services.AddOptions<AccountAttemptOptions>()
+            .Validate(
+                o => o.RowLockTimeout >= AccountAttemptOptions.MinRowLockTimeout && o.RowLockTimeout <= AccountAttemptOptions.MaxRowLockTimeout,
+                AccountAttemptOptions.InvalidTimeoutMessage)
+            .ValidateOnStart();
         services.AddScoped<ICurrentParent, CurrentParent>();
 
         services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
@@ -67,6 +74,18 @@ public static class IdentityModule
             options.AddPolicy(AuthRateLimitPolicies.Register, http =>
             {
                 var limit = http.RequestServices.GetRequiredService<IOptions<AuthRateLimitOptions>>().Value.Register;
+                return RateLimitPartition.GetFixedWindowLimiter(
+                    RateLimitingSetup.ClientPartitionKey(http),
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = limit.PermitLimit,
+                        Window = limit.Window,
+                        QueueLimit = 0,
+                    });
+            });
+            options.AddPolicy(AuthRateLimitPolicies.Refresh, http =>
+            {
+                var limit = http.RequestServices.GetRequiredService<IOptions<AuthRateLimitOptions>>().Value.Refresh;
                 return RateLimitPartition.GetFixedWindowLimiter(
                     RateLimitingSetup.ClientPartitionKey(http),
                     _ => new FixedWindowRateLimiterOptions

@@ -7,6 +7,7 @@ public static class AuthRateLimitPolicies
 {
     public const string Register = "auth-register";
     public const string Login = "auth-login";
+    public const string Refresh = "auth-refresh";
 }
 
 public sealed class FixedWindowLimit
@@ -33,6 +34,9 @@ public sealed class AuthRateLimitOptions
     public FixedWindowLimit Register { get; set; } = new() { PermitLimit = 5, Window = TimeSpan.FromHours(1) };
 
     public SlidingWindowLimit Login { get; set; } = new() { PermitLimit = 10, Window = TimeSpan.FromMinutes(1), SegmentsPerWindow = 6 };
+
+    /// <summary>Shared by <c>token/refresh</c> and <c>logout</c> (ADR-0001: 30 / minute / partition).</summary>
+    public FixedWindowLimit Refresh { get; set; } = new() { PermitLimit = 30, Window = TimeSpan.FromMinutes(1) };
 }
 
 /// <summary>Validates nested limits, which data annotations would not reach.</summary>
@@ -43,6 +47,7 @@ internal sealed class AuthRateLimitOptionsValidator : IValidateOptions<AuthRateL
         var failures = new List<string>();
         Check(nameof(options.Register), options.Register, failures);
         Check(nameof(options.Login), options.Login, failures);
+        Check(nameof(options.Refresh), options.Refresh, failures);
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
     }
 

@@ -11,6 +11,9 @@ public static class ProblemCodes
     public const string MfaRequired = "mfa_required";
     public const string CsrfHeaderMissing = "csrf_header_missing";
     public const string SessionExpired = "session_expired";
+    public const string InvalidRefreshToken = "invalid_refresh_token";
+    public const string RefreshTokenSuperseded = "refresh_token_superseded";
+    public const string RefreshTokenReused = "refresh_token_reused";
 
     // Generic codes for problems produced by the framework (routing, binding, unhandled exceptions).
     public const string InvalidRequest = "invalid_request";

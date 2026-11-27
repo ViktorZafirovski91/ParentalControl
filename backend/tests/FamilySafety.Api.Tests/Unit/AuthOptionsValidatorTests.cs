@@ -197,6 +197,30 @@ public class AuthOptionsValidatorTests
         Assert.Contains("AccessTokenLifetime", Validate(options).Messages, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(61)]
+    [InlineData(15 * 24 * 3600)] // what a bare "15" binds to (15 days)
+    public void Rotation_grace_period_outside_0_to_60_seconds_fails(int seconds)
+    {
+        var options = Valid();
+        options.Session.RotationGracePeriod = TimeSpan.FromSeconds(seconds);
+
+        Assert.Contains("Auth:Session:RotationGracePeriod must be between", Validate(options).Messages, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(15)]
+    [InlineData(60)]
+    public void Rotation_grace_period_within_0_to_60_seconds_is_valid(int seconds)
+    {
+        var options = Valid();
+        options.Session.RotationGracePeriod = TimeSpan.FromSeconds(seconds);
+
+        Assert.True(Validate(options).Result.Succeeded);
+    }
+
     [Fact]
     public void Pre_enrollment_lifetime_longer_than_absolute_fails()
     {

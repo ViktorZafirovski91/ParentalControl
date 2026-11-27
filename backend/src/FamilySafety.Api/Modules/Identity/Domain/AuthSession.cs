@@ -45,5 +45,12 @@ public static class SessionRevokedReasons
     public const string LogoutAll = "logout_all";
     public const string ReuseDetected = "reuse_detected";
     public const string MfaEnrolled = "mfa_enrolled";
+    public const string MfaReset = "mfa_reset";
+    public const string PasswordChanged = "password_changed";
+    public const string PasswordReset = "password_reset";
+    public const string MembershipChanged = "membership_changed";
+    public const string UserInvalid = "user_invalid";
+    public const string MfaStateChanged = "mfa_state_changed";
+    public const string SessionCap = "session_cap";
     public const string Admin = "admin";
 }

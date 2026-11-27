@@ -20,6 +20,73 @@ An automatic, file-level audit trail (time, tool, file, agent — no contents) i
 
 ---
 
+### 2026-11-27 — S5 review fixes (QA D1, security M-1..M-3, L-b, L-d, L-e, L-f, code review #1..#7)
+- **Area**: backend / security
+- **By**: backend-developer
+- **Change**:
+  - `OpaqueToken.TryHash` checks the alphabet first and catches `FormatException`. A 43-character cookie containing `+ / . !` is now 401 `invalid_refresh_token`, and logout with it is 204. The fix covers every caller, including S7 challenge tokens.
+  - `AuthOptionsValidator` rejects `RotationGracePeriod` values outside 0..60 s. A bare `15` binds as 15 days.
+  - Logout-all now shares the `auth-refresh` rate limit, and `RevokeAllSessionsAsync` writes no `auth.sessions.revoked_all` row when nothing was revoked.
+  - New `AccountAttemptScope.ExecuteAsync(work)` maps a lock timeout (55P03) raised inside the scope to `AccountAttemptContendedException`. S6/S7 must call revocations through it.
+  - Refresh changes:
+    - Token and session are read in one join, so a cascade delete gives `InvalidToken`.
+    - The race-loser branch (consume matched 0 rows) always returns superseded, whatever the grace period.
+    - If the token row is gone it returns `InvalidToken`.
+    - Reuse and H2 revocations run with `CancellationToken.None`.
+  - `SessionRevocation` logs `SessionRevoked`/`SessionsRevokedAll` only after its own commit. In an ambient transaction it logs `...Staged` instead (1024/1025, Debug).
+  - Logout revokes the cookie's session and the bearer `sid` session when both belong to the same user. Mixed users still revoke only the cookie's session.
+  - Login and register revoke the session of a refresh cookie they replace.
+  - Comments document that `ActorUserId` on superseded/reuse rows is the subject, not the actor.
+- **Why**: S5 code review (changes requested), QA (FAIL on D1), security (approve with conditions).
+- **Verification**:
+  - `dotnet build --no-incremental`: 0 warnings, 0 errors. `dotnet test`: 534/534 passed. That is the 496 before (488 passed, 8 QA D1 failures) plus 38 new tests.
+  - New tests use deterministic interceptors and blockers: a hook before the consume UPDATE, a failing commit, a row lock on the session, and a password hasher that rewrites the credential.
+  - Mutation-checked: removing `Matches`, the race-loser rule, the alphabet check, the scope mapping, the count-0 guard, log-after-commit, and the conditional slide each fail their tests.
+- **Gates**: pending re-review.
+- **Follow-ups**:
+  - L-d is narrowed because a QA probe pins mixed-user logout to revoke only the cookie's session.
+  - The ADR text should mention the race-loser rule and that revoked_all is not written when the count is 0.
+
+---
+
+### 2026-11-27 — S4 follow-ups (verify before lock, guard hardening) and auth slice S5 (refresh rotation, logout, logout-all, RevokeAllSessions)
+- **Area**: backend / security
+- **By**: backend-developer
+- **Change**:
+  - **Part A, S4 follow-ups**:
+    - **Verify before lock.** `ParentLogin` verifies the password with the injected `IPasswordHasher` **before** any transaction or row lock, so the lock covers only a few statements and no pooled connection is held through PBKDF2. `AccountAttemptGuard.BeginAsync(user, CredentialSnapshot, ct)` then locks, reloads, and returns null when `PasswordHash`/`SecurityStamp` changed; the login re-verifies once, then fails closed as `contended`. A locked account still answers 423 whatever the verification said. Counting, audit, and response bodies are unchanged.
+    - **Cancellation.** After verification all writes use `CancellationToken.None`.
+    - **Rehash.** `SuccessRehashNeeded` is written under the lock (`UpdatePasswordHashAsync`).
+    - **RowLockTimeout.** Validated 1 ms to 30 s at startup; default lowered to 2 s.
+    - **Lock timeouts.** 55P03 on any statement under the scope (count, reset, save, commit) maps to contended.
+    - **LockoutEnabled.** `LockoutEnabled = false` is ignored (parents are always lockable), with warning EventId 1015.
+    - **Audit reasons.** `contended` and the new `password_too_long` are now in `AuthAuditEvents.LoginFailedReasons`.
+    - **Architecture test.** `LockoutArchitectureTests` fails if `IsLockedOutAsync`, `AccessFailedAsync`, `ResetAccessFailedCountAsync`, or `SetLockoutEndDateAsync` appear outside `Modules/Identity/Lockout`.
+    - **Test fixes.** The clock test starts 30 days in the past and asserts `LockoutEnd` = fake now + 15 min. The burst test asserts the final counter against the audit order. The over-128 test asserts the `password_too_long` reason.
+    - **New tests.** No connection or transaction is open during hashing (probe hasher); lockout-disabled user is still locked; startup fails for `RowLockTimeout` 0 and 31 s; the default is 2 s.
+  - **Part B, S5**:
+    - **Refresh.** `Sessions/SessionRefresh.cs` implements `POST /api/auth/token/refresh` (anonymous at bearer level, CSRF, `auth-refresh` 30/min fixed window). The steps follow the ADR-0001 order:
+      - token and session lookup;
+      - revoked or expired session;
+      - consumed token: superseded within the grace window (M3: 401 `refresh_token_superseded`, no token, no `Set-Cookie`, no revocation, `auth.refresh.superseded` info), otherwise reuse (revoke `reuse_detected`, `auth.refresh.reuse_detected` warning plus `auth.session.revoked`, 401 `refresh_token_reused`, cookie cleared);
+      - H2 re-read of user, membership/fid, and MFA state (revoke `user_invalid`/`membership_changed`/`mfa_state_changed`, 401 `session_expired`);
+      - atomic conditional consume (`ExecuteUpdate ... WHERE ConsumedAt IS NULL`, 0 rows = lost race = step 4), idle slide capped at absolute expiry, new token with `ReplacedById` link, all in one transaction;
+      - new access token with the session amr and the current `family_role`.
+
+      No lockout check and no user row lock (X2). Routine refreshes are not audited.
+    - **Revocation.** `Sessions/SessionRevocation.cs` has `RevokeSessionAsync` and `RevokeAllSessionsAsync` (`auth.session.revoked` / `auth.sessions.revoked_all` with `sessionsRevoked`). It **joins an ambient transaction** (the caller saves and commits) and never nests; without one it commits on its own.
+    - **Logout.** `Sessions/ParentLogout.cs` and `POST /api/auth/logout` (anonymous, CSRF, `auth-refresh`): revokes the session by cookie, or by bearer `sid` only if that sid belongs to the token's `sub`; always 204 and the cookie cleared.
+    - **Logout-all.** `POST /api/auth/logout-all` (`Parent` policy, no CSRF): revokes all sessions, 204, cookie cleared.
+    - **Supporting changes.** `RefreshTokenCookie.Clear/Read`, `OpaqueToken.TryHash`, all ADR revocation reasons, problem codes `invalid_refresh_token`/`refresh_token_superseded`/`refresh_token_reused`, LoggerMessage EventIds 1020-1023.
+    - **Tests.**
+      - `RefreshTests` covers rotation, superseded inside the grace window, reuse after it, 2- and 10-way simultaneous refresh (exactly one success), idle slide/expiry, the pre-enrollment absolute cap with cookie Max-Age, MFA-session 7 d/30 d defaults (seeded session), invalid cookies, membership deleted or moved, MFA state change, user deleted, role change, refresh during lockout, no user row lock, and CSRF on refresh/logout.
+      - `LogoutTests` covers cookie and bearer logout, idempotency, forged sid, logout-all, pre-enrollment reach, the accepted revoked-token window, and the ambient-transaction contract.
+      - Also new: `RefreshLoggingTests`, an `auth-refresh` limit test, and S5 endpoint-enumeration assertions.
+- **Why**: S4 re-review follow-ups; ADR-0001 refresh section, H2, M3, M4, X2; ADR-0002 pre-enrollment reach; auth-slice-plan S5.
+- **Verification**: `dotnet build --no-incremental` 0 warnings, 0 errors. `dotnet test` 461 passed, 0 failed, 0 skipped (was 420 at S4 commit; 427 after Part A). Concurrency suites re-run 3 times, green. Mutation checks: dropping `ConsumedAt IS NULL` from the consume fails both simultaneous-refresh tests (restored, green).
+- **Gates**: code-review / QA / security-privacy-reviewer not run on Part A or S5.
+- **Follow-ups**: (1) ADR-0001 says refresh after user deletion returns `session_expired`, but sessions and tokens cascade-delete with the user, so step 2 returns `invalid_refresh_token` (test documents it). (2) Architect's draft guard text says default `RowLockTimeout` 10 s and "fail closed, no retry" on a credential change; code uses 2 s and one re-verify. (3) The exact 15 s grace boundary is not portable (Postgres stores microseconds); tests use 15 s - 1 ms and 16 s. (4) No real `ParentMfa` endpoint exists yet; the 403 `mfa_required` real-pipeline test still uses the probe. (5) Access tokens of revoked sessions stay valid up to 10 min (accepted, test documents it). (6) S7: outstanding MFA challenge cap.
+
 ### 2026-11-27 — S4 review fixes: per-user row lock for login attempts, bare 401s, session_expired on /api/me, test-key hardening
 - **Area**: backend / security
 - **By**: backend-developer
@@ -69,6 +136,20 @@ An automatic, file-level audit trail (time, tool, file, agent — no contents) i
 - **Verification**: Design only; no code changed.
 - **Gates**: security re-review of the updated ADR text recommended before S4.
 - **Follow-ups**: ADR-0001 needs the new 413 `payload_too_large` code; S6 and S7 must ship together; lockout during refresh returns 423 but keeps the session (trade-off recorded).
+
+### 2026-11-27 — Auth ADRs reconciled with S5 + S4 follow-ups (docs only)
+- **Area**: docs / security
+- **By**: solution-architect
+- **Change**: Guard contract as implemented (CredentialSnapshot, RowLockTimeout 2 s validated 1 ms..30 s, verify before lock, one re-verify then `contended`, 55P03 → `contended`, CancellationToken.None after verify, LockoutEnabled ignored). Refresh: malformed cookie → 401 / logout 204; deleted user → `invalid_refresh_token` via cascade; race loser always superseded; slide guarded by RevokedAt IS NULL; grace period 0–60 s. Revocation rules: membership/role writers and S6/S7 MFA changes revoke all sessions in the same transaction; SessionRevocation joins the ambient transaction. ActorUserId on refresh_reused/superseded = subject user. S5 marked implemented; S6/S7 preconditions listed.
+- **Verification**: Design only.
+- **Follow-ups**: ADR text still to note: logout-all rate-limited and silent when nothing revoked (code done), `AccountAttemptScope.ExecuteAsync` rule for S6/S7, L-d narrowed to same-user sessions, L-e uses reason `logout`.
+
+### 2026-11-27 — Auth ADRs aligned with the S4 lockout implementation (docs only)
+- **Area**: docs / security
+- **By**: solution-architect
+- **Change**: ADR-0001 H1 now specified on AccountAttemptScope (per-user tx, row lock, atomic counter, TimeProvider lockout, 401 `contended` on lock timeout, 423 without increment when already locked); Identity lockout methods banned outside Modules/Identity/Lockout/; audit reasons add `contended` and `password_too_long`. ADR-0002: every password/code step runs inside the scope; MFA failures share the counter; challenge attempt cap, kill and a 3-outstanding-challenge cap in the same scope. ADR-0003: attempt-guard and architecture tests. auth-slice-plan: S4 DONE (6c981db, 420 tests), S5 constraints, S8 gates (pool/limiter, commit-time 55P03, LockoutEnabled, Testing-env switch, device-token separation L-e).
+- **Verification**: Design only.
+- **Follow-ups**: ADR text to be reconciled with code (RowLockTimeout default 2 s, verify-once-then-reverify on credential change, deleted user refresh = invalid_refresh_token).
 
 ### 2026-11-27 — ADR fixes from the security re-review (C1–C3, X1–X3)
 - **Area**: docs / security

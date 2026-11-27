@@ -137,6 +137,22 @@ public sealed class EndpointAuthorizationEnumerationTests(NoDatabaseApiFactory f
     }
 
     [Fact]
+    public async Task S5_endpoints_exist_with_the_expected_effective_policy_and_csrf()
+    {
+        var endpoints = (await EffectivePoliciesAsync()).ToDictionary(e => e.Key);
+
+        Assert.True(endpoints["POST /api/auth/token/refresh"].Anonymous);
+        Assert.True(endpoints["POST /api/auth/token/refresh"].Csrf);
+        Assert.True(endpoints["POST /api/auth/logout"].Anonymous);
+        Assert.True(endpoints["POST /api/auth/logout"].Csrf);
+        var logoutAll = endpoints["POST /api/auth/logout-all"];
+        Assert.False(logoutAll.Anonymous);
+        Assert.False(logoutAll.Csrf);
+        Assert.True(AuthorizationPolicyTests.HasParentRequirements(logoutAll.Policy));
+        Assert.False(AuthorizationPolicyTests.RequiresMfa(logoutAll.Policy));
+    }
+
+    [Fact]
     public async Task Cookie_endpoints_that_exist_carry_the_csrf_filter_and_no_other_endpoint_claims_it()
     {
         var endpoints = await EffectivePoliciesAsync();

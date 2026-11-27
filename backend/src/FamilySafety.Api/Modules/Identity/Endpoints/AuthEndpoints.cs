@@ -1,5 +1,8 @@
 using System.Globalization;
 using FamilySafety.Api.Infrastructure.Http;
+using FamilySafety.Api.Modules.Audit;
+using FamilySafety.Api.Modules.Identity.Authorization;
+using FamilySafety.Api.Modules.Identity.Domain;
 using FamilySafety.Api.Modules.Identity.Login;
 using FamilySafety.Api.Modules.Identity.Passwords;
 using FamilySafety.Api.Modules.Identity.RateLimiting;
@@ -34,6 +37,26 @@ public static class AuthEndpoints
             .RequireCsrfHeader()
             .WithName("LoginParent");
 
+        // Anonymous at the bearer level: the refresh cookie authenticates (ADR-0001/0002 allow-list).
+        group.MapPost("/token/refresh", RefreshAsync)
+            .AllowAnonymous()
+            .RequireRateLimiting(AuthRateLimitPolicies.Refresh)
+            .RequireCsrfHeader()
+            .WithName("RefreshSession");
+
+        // Anonymous at the bearer level: cookie, or the sid of a valid bearer token, identifies the session.
+        group.MapPost("/logout", LogoutAsync)
+            .AllowAnonymous()
+            .RequireRateLimiting(AuthRateLimitPolicies.Refresh)
+            .RequireCsrfHeader()
+            .WithName("LogoutSession");
+
+        // Bearer only (no CSRF header: it reads no cookie, it only clears it). Parent: on the pre-enrollment allow-list.
+        group.MapPost("/logout-all", LogoutAllAsync)
+            .RequireAuthorization(AuthPolicies.Parent)
+            .RequireRateLimiting(AuthRateLimitPolicies.Refresh)
+            .WithName("LogoutAllSessions");
+
         return app;
     }
 
@@ -41,6 +64,7 @@ public static class AuthEndpoints
     private static async Task<IResult> RegisterAsync(
         RegisterRequest? request,
         ParentRegistration registration,
+        ParentLogout logout,
         HttpContext http,
         CancellationToken cancellationToken)
     {
@@ -70,6 +94,7 @@ public static class AuthEndpoints
         switch (outcome)
         {
             case RegistrationOutcome.Registered registered:
+                await logout.RevokeReplacedCookieSessionAsync(RefreshTokenCookie.Read(http.Request), registered.Session.Session.Id);
                 RefreshTokenCookie.Append(http.Response, registered.Session);
                 return TypedResults.Created(MeEndpoints.Route, AuthenticatedResponse.From(registered.Session, mfaEnrollmentRequired: true));
             case RegistrationOutcome.EmailAlreadyRegistered:
@@ -92,6 +117,7 @@ public static class AuthEndpoints
     private static async Task<IResult> LoginAsync(
         LoginRequest? request,
         ParentLogin login,
+        ParentLogout logout,
         HttpContext http,
         CancellationToken cancellationToken)
     {
@@ -115,6 +141,7 @@ public static class AuthEndpoints
         switch (outcome)
         {
             case LoginOutcome.Authenticated authenticated:
+                await logout.RevokeReplacedCookieSessionAsync(RefreshTokenCookie.Read(http.Request), authenticated.Session.Session.Id);
                 RefreshTokenCookie.Append(http.Response, authenticated.Session);
                 return TypedResults.Ok(AuthenticatedResponse.From(authenticated.Session, authenticated.MfaEnrollmentRequired));
             case LoginOutcome.MfaRequired mfa:
@@ -134,5 +161,62 @@ public static class AuthEndpoints
             default:
                 throw new InvalidOperationException($"Unhandled login outcome {outcome.GetType().Name}.");
         }
+    }
+
+    /// <summary>ADR-0001 rotation. Superseded answers carry no token and no Set-Cookie (M3).</summary>
+    private static async Task<IResult> RefreshAsync(HttpContext http, SessionRefresh refresh, CancellationToken cancellationToken)
+    {
+        var outcome = await refresh.RefreshAsync(RefreshTokenCookie.Read(http.Request), cancellationToken);
+        switch (outcome)
+        {
+            case RefreshOutcome.Refreshed refreshed:
+                RefreshTokenCookie.Append(http.Response, refreshed.Session);
+                return TypedResults.Ok(AuthenticatedResponse.From(refreshed.Session, refreshed.MfaEnrollmentRequired));
+            case RefreshOutcome.Superseded:
+                return ApiProblem.Create(
+                    StatusCodes.Status401Unauthorized,
+                    ProblemCodes.RefreshTokenSuperseded,
+                    "This refresh token was already used by a parallel request. Retry with the current cookie.");
+            case RefreshOutcome.Reused:
+                RefreshTokenCookie.Clear(http.Response);
+                return ApiProblem.Create(
+                    StatusCodes.Status401Unauthorized,
+                    ProblemCodes.RefreshTokenReused,
+                    "This refresh token was already used. The session has been ended for safety. Sign in again.");
+            case RefreshOutcome.SessionExpired:
+                RefreshTokenCookie.Clear(http.Response);
+                return ApiProblem.Create(
+                    StatusCodes.Status401Unauthorized,
+                    ProblemCodes.SessionExpired,
+                    "The session is no longer valid. Sign in again.");
+            case RefreshOutcome.InvalidToken:
+                RefreshTokenCookie.Clear(http.Response);
+                return ApiProblem.Create(
+                    StatusCodes.Status401Unauthorized,
+                    ProblemCodes.InvalidRefreshToken,
+                    "The refresh token is missing or invalid. Sign in again.");
+            default:
+                throw new InvalidOperationException($"Unhandled refresh outcome {outcome.GetType().Name}.");
+        }
+    }
+
+    /// <summary>Always 204 and the cookie cleared (idempotent).</summary>
+    private static async Task<IResult> LogoutAsync(HttpContext http, ParentLogout logout, CancellationToken cancellationToken)
+    {
+        await logout.LogoutAsync(RefreshTokenCookie.Read(http.Request), http.User, cancellationToken);
+        RefreshTokenCookie.Clear(http.Response);
+        return TypedResults.NoContent();
+    }
+
+    /// <summary>Revokes every session of the caller, including the current one; 204 and the cookie cleared.</summary>
+    private static async Task<IResult> LogoutAllAsync(
+        HttpContext http,
+        ICurrentParent current,
+        SessionRevocation revocation,
+        CancellationToken cancellationToken)
+    {
+        await revocation.RevokeAllSessionsAsync(current.UserId, SessionRevokedReasons.LogoutAll, AuditActorType.Parent, cancellationToken);
+        RefreshTokenCookie.Clear(http.Response);
+        return TypedResults.NoContent();
     }
 }
