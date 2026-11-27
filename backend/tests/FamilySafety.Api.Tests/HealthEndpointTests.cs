@@ -1,14 +1,15 @@
 using System.Net;
-using Microsoft.AspNetCore.Mvc.Testing;
+using FamilySafety.Api.Tests.Infrastructure;
 
 namespace FamilySafety.Api.Tests;
 
-public class HealthEndpointTests(WebApplicationFactory<Program> factory) : IClassFixture<WebApplicationFactory<Program>>
+/// <summary>Uses the Testing-environment host, so appsettings.Development.json is never loaded (ADR-0003).</summary>
+public class HealthEndpointTests(NoDatabaseApiFactory factory) : IClassFixture<NoDatabaseApiFactory>
 {
     [Fact]
     public async Task Health_returns_ok_without_authentication_or_database()
     {
-        var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        var client = factory.CreateApiClient();
 
         var response = await client.GetAsync("/health");
 

@@ -17,4 +17,12 @@
     <PackageReference Include="Otp.NET" Version="1.4.1" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Modules\Identity\Passwords\common-passwords.txt" LogicalName="FamilySafety.Api.Modules.Identity.Passwords.common-passwords.txt" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="FamilySafety.Api.Tests" />
+  </ItemGroup>
+
 </Project>
