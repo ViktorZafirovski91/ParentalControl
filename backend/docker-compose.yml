@@ -1,0 +1,12 @@
+# Local development database only. Credentials are dev-only; never reuse them elsewhere.
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: familysafety
+      POSTGRES_USER: familysafety
+      POSTGRES_PASSWORD: dev-only-password
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+volumes:
+  pgdata:

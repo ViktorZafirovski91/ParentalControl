@@ -1,0 +1,7 @@
+bin/
+obj/
+.vs/
+*.user
+.idea/
+node_modules/
+.claude/settings.local.json
