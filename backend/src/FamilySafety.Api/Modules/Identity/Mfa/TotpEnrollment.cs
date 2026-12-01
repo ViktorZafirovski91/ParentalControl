@@ -144,7 +144,8 @@ public sealed class TotpEnrollment(
         // 3. Locked: a correct password is not confirmed and nothing is counted.
         if (attempt.IsLockedOut)
         {
-            auditLog.Record(MfaAudit.PasswordFailed(user.Id, AuthAuditEvents.LoginFailedReasons.Locked, sessionId));
+            var lockedFamilyId = await attempt.ExecuteAsync(() => MfaAudit.FamilyIdOfAsync(db, user.Id, none));
+            auditLog.Record(MfaAudit.PasswordFailed(user.Id, AuthAuditEvents.LoginFailedReasons.Locked, sessionId, lockedFamilyId));
             await attempt.CommitAsync(none);
             IdentityLog.MfaStepFailed(logger, SetupStep, AuthAuditEvents.LoginFailedReasons.Locked);
             return new TotpSetupOutcome.Locked(attempt.RetryAfterSeconds);
@@ -154,16 +155,16 @@ public sealed class TotpEnrollment(
         if (verification == PasswordVerificationResult.Failed)
         {
             var failure = await attempt.RecordFailureAsync(none);
+            var familyId = await attempt.ExecuteAsync(() => MfaAudit.FamilyIdOfAsync(db, user.Id, none));
             if (failure.LockoutStarted)
             {
-                var familyId = await attempt.ExecuteAsync(() => MfaAudit.FamilyIdOfAsync(db, user.Id, none));
                 auditLog.Record(MfaAudit.LockoutStarted(user.Id, failure.RetryAfterSeconds, AuditActorType.Parent, sessionId, familyId));
                 await attempt.CommitAsync(none);
                 IdentityLog.LockoutStarted(logger, user.Id);
                 return new TotpSetupOutcome.Locked(failure.RetryAfterSeconds);
             }
 
-            auditLog.Record(MfaAudit.PasswordFailed(user.Id, AuthAuditEvents.LoginFailedReasons.BadPassword, sessionId));
+            auditLog.Record(MfaAudit.PasswordFailed(user.Id, AuthAuditEvents.LoginFailedReasons.BadPassword, sessionId, familyId));
             await attempt.CommitAsync(none);
             IdentityLog.MfaStepFailed(logger, SetupStep, AuthAuditEvents.LoginFailedReasons.BadPassword);
             return new TotpSetupOutcome.InvalidCredentials();
@@ -373,9 +374,14 @@ public sealed class TotpEnrollment(
         return passwordHasher.VerifyHashedPassword(user, user.PasswordHash, password);
     }
 
+    /// <summary>
+    /// A setup failure decided outside any attempt scope (password_too_long before the lock, contended after the
+    /// rollback and <c>ChangeTracker.Clear</c>): the membership is read here, with no lock held.
+    /// </summary>
     private async Task SaveSetupFailureAsync(Guid userId, Guid sessionId, string reason)
     {
-        await auditLog.RecordAndSaveAsync(MfaAudit.PasswordFailed(userId, reason, sessionId), CancellationToken.None);
+        var familyId = await MfaAudit.FamilyIdOfAsync(db, userId, CancellationToken.None);
+        await auditLog.RecordAndSaveAsync(MfaAudit.PasswordFailed(userId, reason, sessionId, familyId), CancellationToken.None);
         IdentityLog.MfaStepFailed(logger, SetupStep, reason);
     }
 

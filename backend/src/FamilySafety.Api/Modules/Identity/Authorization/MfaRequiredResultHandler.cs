@@ -1,4 +1,4 @@
-using FamilySafety.Api.Infrastructure.Http;
+using FamilySafety.Api.Modules.Identity.Endpoints;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Authorization.Policy;
 
@@ -19,11 +19,8 @@ internal sealed class MfaRequiredResultHandler : IAuthorizationMiddlewareResultH
             && failure.FailedRequirements.Any()
             && failure.FailedRequirements.All(r => r is MfaSatisfiedRequirement))
         {
-            var result = ApiProblem.Create(
-                StatusCodes.Status403Forbidden,
-                ProblemCodes.MfaRequired,
-                "Multi-factor authentication is required. Complete MFA enrollment or sign-in first.");
-            await result.ExecuteAsync(context);
+            // One source of truth for the body: the same problem the endpoints return for checks on the reloaded account.
+            await AuthProblems.MfaRequired().ExecuteAsync(context);
             return;
         }
 

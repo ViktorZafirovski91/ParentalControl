@@ -23,6 +23,9 @@ public abstract record RegenerateOutcome
 
     /// <summary>The token's session is revoked or expired, or the token outlived its account. Nothing changed.</summary>
     public sealed record SessionExpired : RegenerateOutcome;
+
+    /// <summary>The reloaded account has MFA off (for example after a manual reset): 403 <c>mfa_required</c>, nothing counted.</summary>
+    public sealed record MfaNotEnabled : RegenerateOutcome;
 }
 
 /// <summary>
@@ -107,6 +110,14 @@ public sealed class RecoveryCodeRegeneration(
             await attempt.CommitAsync(none);
             IdentityLog.MfaStepFailed(logger, Step, AuthAuditEvents.MfaFailedReasons.Locked);
             return new RegenerateOutcome.Locked(attempt.RetryAfterSeconds);
+        }
+
+        // ADR-0002 "Recovery codes": MFA off on the reloaded user is 403 mfa_required, checked before the code, so
+        // nothing is counted or audited as a failure. Nothing is staged yet; disposing the scope rolls back nothing.
+        if (!user.TwoFactorEnabled)
+        {
+            IdentityLog.MfaStepFailed(logger, Step, nameof(RegenerateOutcome.MfaNotEnabled));
+            return new RegenerateOutcome.MfaNotEnabled();
         }
 
         var now = timeProvider.GetUtcNow();

@@ -17,7 +17,15 @@ public abstract record LoginOutcome
     public sealed record Authenticated(IssuedSession Session, bool MfaEnrollmentRequired) : LoginOutcome;
 
     /// <summary>Password accepted; the second factor is pending (ADR-0002). No session exists yet.</summary>
-    public sealed record MfaRequired(string MfaToken, DateTimeOffset ExpiresAt) : LoginOutcome;
+    public sealed record MfaRequired(string MfaToken, DateTimeOffset ExpiresAt) : LoginOutcome
+    {
+        // The plaintext mfaToken is a bearer secret for the second step (security N-1): never printed.
+        protected override bool PrintMembers(System.Text.StringBuilder builder)
+        {
+            builder.Secret(nameof(MfaToken), MfaToken).Plain(nameof(ExpiresAt), ExpiresAt);
+            return true;
+        }
+    }
 
     /// <summary>Unknown email or wrong password; deliberately indistinguishable.</summary>
     public sealed record InvalidCredentials : LoginOutcome;
@@ -147,13 +155,9 @@ public sealed class ParentLogin(
             var failure = await attempt.RecordFailureAsync(none);
             if (failure.LockoutStarted)
             {
-                auditLog.Record(new AuditEntry(AuthAuditEvents.LockoutStarted, AuditOutcome.Failure)
-                {
-                    Severity = AuditSeverity.Warning,
-                    ActorType = AuditActorType.Anonymous,
-                    ActorUserId = user.Id,
-                    Data = new Dictionary<string, object?> { [AuditDataKeys.RetryAfterSeconds] = failure.RetryAfterSeconds },
-                });
+                // FamilyId from the membership, read under the lock (security N-3); same entry shape as the MFA steps.
+                var familyId = await attempt.ExecuteAsync(() => MfaAudit.FamilyIdOfAsync(db, user.Id, none));
+                auditLog.Record(MfaAudit.LockoutStarted(user.Id, failure.RetryAfterSeconds, AuditActorType.Anonymous, familyId: familyId));
                 await attempt.CommitAsync(none);
                 IdentityLog.LockoutStarted(logger, user.Id);
                 return new LoginOutcome.Locked(failure.RetryAfterSeconds);

@@ -1,6 +1,7 @@
 using FamilySafety.Api.Modules.Identity.Domain;
 using FamilySafety.Api.Modules.Identity.Endpoints;
 using FamilySafety.Api.Modules.Identity.Lockout;
+using FamilySafety.Api.Modules.Identity.Login;
 using FamilySafety.Api.Modules.Identity.Mfa;
 using FamilySafety.Api.Modules.Identity.Sessions;
 using FamilySafety.Api.Modules.Identity.Tokens;
@@ -61,6 +62,8 @@ public class SecretRedactionTests
         { "TotpSetupOutcome.Started", new TotpSetupOutcome.Started(Secret, OtpAuthUri, At) },
         { "TotpConfirmOutcome.Enrolled", new TotpConfirmOutcome.Enrolled(Issued(), RecoveryCodeList) },
         { "RegenerateOutcome.Regenerated", new RegenerateOutcome.Regenerated(RecoveryCodeList) },
+        { "LoginOutcome.MfaRequired", new LoginOutcome.MfaRequired(MfaToken, At) },
+        { nameof(MeResponse), new MeResponse(Guid.NewGuid(), Email, new MeFamily(Guid.NewGuid(), "owner"), new MeMfa(true, At, 10), false) },
     };
 
     [Theory]
@@ -87,6 +90,33 @@ public class SecretRedactionTests
 
         Assert.Equal($"TotpSetupResponse {{ Secret = [redacted], OtpauthUri = [redacted], ExpiresAt = {At} }}", response.ToString());
         Assert.Equal("LoginMfaRequest { MfaToken = [redacted], Code = null, RecoveryCode = [redacted] }", request.ToString());
+    }
+
+    [Fact]
+    public void LoginOutcome_MfaRequired_and_MeResponse_still_print_their_non_secret_members()
+    {
+        var userId = Guid.NewGuid();
+        var familyId = Guid.NewGuid();
+
+        Assert.Equal($"MfaRequired {{ MfaToken = [redacted], ExpiresAt = {At} }}", new LoginOutcome.MfaRequired(MfaToken, At).ToString());
+
+        var me = new MeResponse(userId, Email, new MeFamily(familyId, "owner"), new MeMfa(true, At, 7), false).ToString();
+        Assert.Contains($"UserId = {userId}", me, StringComparison.Ordinal);
+        Assert.Contains("Email = [redacted]", me, StringComparison.Ordinal);
+        Assert.Contains($"Family = MeFamily {{ Id = {familyId}, Role = owner }}", me, StringComparison.Ordinal);
+        Assert.Contains("RecoveryCodesRemaining = 7", me, StringComparison.Ordinal);
+        Assert.Contains("MfaEnrollmentRequired = False", me, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ParentUser_ToString_is_the_id_and_never_the_email()
+    {
+        var user = ParentUser.Create(Email, At);
+        user.PasswordHash = PasswordHash;
+        user.SecurityStamp = SecurityStamp;
+
+        Assert.Equal(user.Id.ToString(), user.ToString());
+        Assert.Equal(user.Id.ToString(), $"{user}");
     }
 
     [Fact]

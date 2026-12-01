@@ -112,4 +112,9 @@ internal static partial class IdentityLog
     [LoggerMessage(EventId = 1039, EventName = "MfaResetContended", Level = LogLevel.Warning,
         Message = "Manual MFA reset of user {UserId} not applied: the account row was busy; retry")]
     public static partial void MfaResetContended(ILogger logger, Guid userId);
+
+    /// <summary>No path and no exception: the exception message would contain the path.</summary>
+    [LoggerMessage(EventId = 1040, EventName = "KeyRingProbeNotDeleted", Level = LogLevel.Information,
+        Message = "Key-ring writability probe file could not be deleted ({ErrorType}); the directory is writable, startup continues")]
+    public static partial void KeyRingProbeNotDeleted(ILogger logger, string errorType);
 }

@@ -146,7 +146,16 @@ public sealed record MeResponse(
     string Email,
     MeFamily Family,
     MeMfa Mfa,
-    bool MfaEnrollmentRequired);
+    bool MfaEnrollmentRequired)
+{
+    // The email is personal data (ADR-0004): only whether it was present is printed.
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Plain(nameof(UserId), UserId).Secret(nameof(Email), Email).Plain(nameof(Family), Family).Plain(nameof(Mfa), Mfa)
+            .Plain(nameof(MfaEnrollmentRequired), MfaEnrollmentRequired);
+        return true;
+    }
+}
 
 public sealed record MeFamily(Guid Id, string Role);
 

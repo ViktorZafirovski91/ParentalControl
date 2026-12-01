@@ -11,7 +11,7 @@
 | S0–S3 | done |
 | S4 | DONE (6c981db) |
 | S5 | DONE (2a4e194) |
-| S6 + S7 | **IMPLEMENTED, review fixes in progress, pending commit** |
+| S6 + S7 | **DONE** (cc784ac + gate-fix commit; 764 tests; all gates passed 2026-12-01) |
 | S8 | **next slice** (required list below) |
 
 ## Dependency and ordering
@@ -57,7 +57,7 @@ Validation, user + family + Owner membership + audit in one transaction, 409 han
 - Audit semantics: on anonymous refresh/login events `ActorUserId` is the **subject** user.
 - Accepted and recorded: revoked sessions' access tokens stay valid up to 10 min; anonymous 401 on unknown route / 405 / 415; grace boundary tested at 15 s − 1 ms and 16 s (microsecond storage).
 
-### S6 TOTP enrollment (depends on S5; ships with S7): **IMPLEMENTED, review fixes in progress, pending commit**
+### S6 TOTP enrollment (depends on S5; ships with S7): **DONE** (cc784ac + gate fixes)
 **Definition of done: ADR-0002 "S6/S7 implementation checklist".** Key preconditions:
 - Every verifying step runs inside an `AccountAttemptScope`; setup passes a `CredentialSnapshot`.
 - **All in-scope DB work goes through `AccountAttemptScope.ExecuteAsync`**, including `SessionRevocation` for the revoke-all, so `55P03` maps to `contended`.
@@ -66,7 +66,7 @@ Validation, user + family + Owner membership + audit in one transaction, 409 han
 - `contended`: setup 401 `invalid_credentials`, confirm 401 `invalid_mfa_code`, audit `contended`, no state change.
 - Data Protection: persisted key ring path; startup guard outside Development that also checks `KeysPath` is **writable**; **a test proves the key ring survives a host restart**; purpose `FamilySafety.Identity.Totp.v1` with the **per-user sub-purpose (required)**. TOTP secret, `otpauthUri`, and codes never logged.
 
-### S7 MFA login, recovery codes, manual reset (ships with S6): **IMPLEMENTED, review fixes in progress, pending commit**
+### S7 MFA login, recovery codes, manual reset (ships with S6): **DONE** (cc784ac + gate fixes)
 **Definition of done: ADR-0002 "S6/S7 implementation checklist".** Key preconditions:
 - `login/mfa`: `mfaToken` parsed **only** with `OpaqueToken.TryHash` (malformed → 401 `mfa_challenge_expired`, never 500); scope + challenge re-read under the lock; challenge `FailedAttempts` (kill at 5) + account counter + audit in one commit; success: consume, counter reset, session, audit in one commit. **The recovery-code path requires `TwoFactorEnabled`** (else `mfa_challenge_expired`, nothing counted).
 - **Every challenge kill sets `ExpiresAt = CreatedAt`** (no clock-skew window).
@@ -83,10 +83,15 @@ Required list:
 - **G-pool**: global concurrency limiter on `auth-login` **and `auth-mfa`** (bounds in-flight attempts across all partitions), explicit `Maximum Pool Size` in the connection string sized above it; re-check `RowLockTimeout` (2 s) against measured attempt latency.
 - **G-testing-env**: startup refuses environment `Testing` unless the host is test-hosted (marker only the test factory sets).
 - **L8 session cap** (e.g. 10 per user, revoke the oldest with `session_cap`): bounds revoke-all audit volume and the lock hold time of revoke-all.
-- **FamilyId and `Data.step` on every MFA audit event** (ADR-0004), so brief 07 access history works per family; test per event type.
+- **FamilyId and `Data.step` on every MFA audit event** (ADR-0004), so brief 07 access history works per family; test per event type. Includes setup password failures and password-login `auth.lockout.started` (security N-3, unless closed in the S6/S7 gate fix batch), and a FamilyId test per reason (`contended`, `locked`, lockout started from setup, confirm and `login/mfa`). Optional (N-4): a non-counting audit event when an access token from a dead session is used (for example `auth.session.expired_use`).
 - **M2 design note** (ADR-0001): escalating lockout counts `login/mfa`, confirm, and regenerate failures, plus a parent-visible "password correct, second factor failing" signal. May ship as the design only; implementation stays a pre-production gate.
-- **Data Protection**: production key-at-rest protection chosen with the hosting, a key-ring backup kept separate from the DB, and alerting on error log event 1037 (decrypt failure of a stored TOTP secret).
+- **Data Protection**: production key-at-rest protection chosen with the hosting, a key-ring backup kept separate from the DB, and alerting on error log event 1037 (decrypt failure of a stored TOTP secret). Plus owner-only permissions on the key-ring directory and key files (Unix `UnixCreateMode` 0700, or a documented mount mode; security N-2).
 - Closed in S5: commit-time / any-statement `55P03` → `contended`; `LockoutEnabled = false` cannot weaken lockout; lower `RowLockTimeout` (now 2 s).
+- **S6/S7 gate leftovers (info, from the 2026-12-01 round-2 reviews)**:
+  - Redaction guard: include global-namespace types; match `.Migrations` only as a whole namespace segment; unwrap `Nullable<>` and cover `IEnumerable<KeyValuePair<string,string>>`; optionally a sentinel-value check of the printed output.
+  - Key-ring probe: backdate the non-probe file in the sweep test; optionally match only `.write-probe-<32 hex>`; catch `ArgumentException` from `Directory.CreateDirectory` so an invalid `KeysPath` fails with the path-free message.
+  - Move `AuthProblems` out of `Endpoints` if more non-endpoint callers appear.
+  - ADR-0004 note: password-login `auth.login.failed` is account-scoped (`ActorUserId`); the family is resolved at query time (security N-3 decision).
 - Cheap pre-production items that may be pulled in here: L1 (Include Error Detail guard), L4 (HSTS, AllowedHosts), L2 (per-key audit value allow-lists, now keyed by event type, including the `auth.mfa.reset` ticket-only `reason` and `operatorId`).
 
 ## Cross-module rules (bind later slices and modules)

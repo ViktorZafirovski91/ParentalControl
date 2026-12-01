@@ -39,6 +39,12 @@ internal static class AuthProblems
         ProblemCodes.MfaChallengeExpired,
         "The sign-in step has expired. Sign in with your password again.");
 
+    /// <summary>The single definition of the 403 body: used by <c>MfaRequiredResultHandler</c> (policy level) and by checks made on the reloaded account.</summary>
+    public static IResult MfaRequired() => ApiProblem.Create(
+        StatusCodes.Status403Forbidden,
+        ProblemCodes.MfaRequired,
+        "Multi-factor authentication is required. Complete MFA enrollment or sign-in first.");
+
     public static IResult MfaAlreadyEnabled() => ApiProblem.Create(
         StatusCodes.Status409Conflict,
         ProblemCodes.MfaAlreadyEnabled,

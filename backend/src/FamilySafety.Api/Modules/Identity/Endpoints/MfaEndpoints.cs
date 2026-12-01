@@ -177,6 +177,7 @@ public static class MfaEndpoints
             RegenerateOutcome.InvalidCode => AuthProblems.InvalidMfaCode(),
             RegenerateOutcome.Locked locked => AuthProblems.Locked(http, locked.RetryAfterSeconds),
             RegenerateOutcome.SessionExpired => AuthProblems.SessionExpired(),
+            RegenerateOutcome.MfaNotEnabled => AuthProblems.MfaRequired(),
             _ => throw new InvalidOperationException($"Unhandled regenerate outcome {outcome.GetType().Name}."),
         };
     }

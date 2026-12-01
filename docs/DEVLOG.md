@@ -20,6 +20,88 @@ An automatic, file-level audit trail (time, tool, file, agent — no contents) i
 
 ---
 
+### 2026-12-01 — S6/S7 gate fixes, round 2 (C-1 redaction guard, Low-1..3)
+- **Area**: backend / security
+- **By**: backend-developer
+- **Change**:
+  - **C-1 / Low-1 redaction guard** (`Unit/RedactionGuardTests`): scans every record in the `FamilySafety.Api` assembly (namespaces containing `.Migrations` excluded; nested types included). Regex is case-insensitive: `Token|Password|Secret|Code|Codes|Uri|Email|Hash|Stamp|Key|Credential|Otp|Pin|Jwt|Bearer|Nonce|Salt|Phone|Ticket|Cookie|Passcode`. It covers public instance properties and fields, inherited members included, of types `string`, `char[]`, `byte[]`, `ReadOnlyMemory<byte|char>`, `Memory<byte|char>`, `IEnumerable<string>`, `IEnumerable<byte[]>`. A non-sealed record needs its own `PrintMembers` (a `ToString` override alone is not enough, since derived records call the base `PrintMembers`); a sealed record or record struct may override either. A derived record is compliant only if it declares no sensitive member itself and its base is compliant. Result of the widened scan: 19 sensitive records, all already redacted; **no new type was flagged**, so no new redaction and the allow-list stays empty. `AuthenticatedResponse.TokenType` (a plain "Bearer" label) matches the name list, but the record is redacted anyway because of `AccessToken`. New tests: whole-assembly scan check, non-sealed vs sealed rule, derived-record rule, member and type coverage (fields, `char[]`, memory types, `IEnumerable<byte[]>`).
+  - **Low-2** one source of truth for the 403 `mfa_required` body: `MfaRequiredResultHandler` now calls `AuthProblems.MfaRequired()`. New test `S6S7GateFixTests.The_policy_level_and_the_endpoint_level_mfa_required_403_have_identical_bodies` compares both paths (trace id excluded).
+  - **Low-3** `KeyRingDirectoryValidator`: if the probe was created but the write or flush throws, the probe is deleted best effort before the not-writable failure is reported. Event 1040 is now **Information** (still no path, exception type only). A successful probe sweeps `.write-probe-*` files older than 10 minutes (best effort; younger files are left alone so a concurrent startup's probe is safe). New internal write seam for tests. `ADR-0002` line 48 changed from "event 1040 at Debug" to "at Information".
+- **Why**: security condition C-1 and code-review Low-1..3 from the "S6/S7 gate fixes" entry below.
+- **Verification**:
+  - `dotnet build backend --no-incremental`: 0 warnings, 0 errors.
+  - `dotnet test backend` (Testcontainers Postgres): **764 passed, 0 failed, 0 skipped** in each of 2 consecutive full runs (756 before, plus 8 new: guard +4, probe +3, 403 body +1). No stray `testhost` was running before the runs.
+  - Mutation: renamed the `PrintMembers` override of `RecoveryCodesResponse` away; `Every_record_with_a_sensitive_looking_member_declares_its_own_PrintMembers_or_ToString` failed and named `RecoveryCodesResponse (RecoveryCodes)`; reverted. Not mutation-tested: the Low-2 body test, the Low-3 cleanup and sweep tests.
+  - `KeyRingProbeDeleteTests` now has 6 tests: the 1040 level assertion is Information; new tests cover write-failure cleanup, write failure plus cleanup failure (1040 without path), and the stale sweep (stale deleted, fresh and other files kept).
+- **Gates** (2026-12-01; the reviewers read only, QA alone ran tests):
+  - QA: **pass**. Build 0 warnings. Full suite 764 passed, 0 failed, 0 skipped, in 2 runs. Mutations, each caught and reverted: the 403 body made to differ (403-identity test failed); write-failure cleanup disabled (2 probe tests failed); stale sweep disabled (sweep test failed); a temporary `TempPairing(string PairingPin)` record outside Identity (guard failed and named it). Tree verified identical afterwards (diff hash, `cmp`).
+  - Security: **approve**, **C-1 closed**. Info only: global-namespace records skipped; nullable memory and string-map types not covered; `.Migrations` substring match too broad; the sweep test does not backdate the non-probe file; optional strict GUID-name match in the sweep.
+  - Code review: **approve**. Low-1, Low-2, Low-3 closed. Notes: global-namespace blind spot (same as security); the `Authorization` -> `Endpoints.AuthProblems` dependency; the guard checks that an override exists, not what it prints (covered by `SecretRedactionTests`); a pre-existing `ArgumentException` from `Directory.CreateDirectory` on an invalid `KeysPath` could put the path into the startup crash message. The suspected collection-expression compile issue did not occur.
+  - **Result: S6 + S7 done.** The info items are recorded in the S8 list of `auth-slice-plan.md`.
+- **Follow-ups**:
+  - Non-record types with secrets (for example classes) are outside this guard; none exist now.
+  - Optional security items not done: sentinel-value content check, ADR note on password-login `FamilyId`.
+
+---
+
+### 2026-12-01 — S6/S7 gate fixes (N-1 and code-review lows)
+- **Area**: backend / security
+- **By**: backend-developer
+- **Change**:
+  - **N-1 `LoginOutcome.MfaRequired` redaction** (security condition N-1, QA defect): `Login/ParentLogin.cs` overrides `PrintMembers` (`MfaToken = [redacted]`, `ExpiresAt` plain). Added to `SecretRedactionTests.SecretBearingRecords`; the QA test `Unit/LoginOutcomeRedactionQaTests` is kept and now passes.
+  - **Reflection guard** `Unit/RedactionGuardTests`: every record in `FamilySafety.Api.Modules.Identity` (sub-namespaces and nested types) with a string, string-collection, or `byte[]` property whose name matches `Token|Password|Secret|Code|Codes|Uri|Email|Hash|Stamp` must declare its own (not compiler-generated) `PrintMembers` or `ToString`. Allow-list exists but is empty (no false positives found). Sanity tests: the scan finds known records in several namespaces (at least 15), and it tells a synthesized `PrintMembers` from an override.
+  - **Email redaction**: `Domain/ParentUser.cs` overrides `ToString()` to return the Id only (`IdentityUser.ToString` returned `UserName` = email). `Endpoints/AuthContracts.cs` `MeResponse` overrides `PrintMembers` (`Email = [redacted]`, other members plain).
+  - **`FamilyId` on setup password failures** (code review low, security N-3): `MfaAudit.PasswordFailed` takes `Guid? familyId`. Setup reads the membership under the lock through `ExecuteAsync` for `locked` and `bad_password`, and with no lock held for `password_too_long` (before the scope) and `contended` (after the rollback and `ChangeTracker.Clear`). The password-login `auth.lockout.started` now also carries `FamilyId` (read under the lock through `ExecuteAsync`, same `MfaAudit.LockoutStarted` entry shape, actor still anonymous). No restructuring was needed. Password-login `auth.login.failed` is unchanged (no `FamilyId`).
+  - **Key-ring probe** (`Mfa/KeyRingDirectoryValidator.cs`): create + write is the writability proof; the delete is best effort. A failed delete logs EventId 1040 `KeyRingProbeNotDeleted` at Debug with the exception type only (no path, no message) and startup continues. The validator now takes an `ILogger` and has an internal delete seam for tests. `NotWritableMessage` text no longer mentions deletion.
+  - **Regenerate with MFA off under the lock**: new `RegenerateOutcome.MfaNotEnabled` → 403 `mfa_required` (`AuthProblems.MfaRequired`, same body as the policy-level 403). It is checked after the 423 check and before the code is verified (ADR-0002 "Recovery codes" order), so nothing is counted, changed, or audited as a failure.
+- **Why**: S6/S7 re-gate. Security condition N-1 (plus N-3), QA `LoginOutcomeRedactionQaTests`, and the code-review low items (setup `FamilyId`, probe delete, regenerate `mfa_required`, `ParentUser`/`MeResponse` email). ADR-0002 test list items from the "ADR-0002 text synced" entry.
+- **Verification**:
+  - Killed stray processes first: no `testhost` was running; the only `dotnet.exe` was an MSBuild node (left alone).
+  - `dotnet build backend --no-incremental`: 0 warnings, 0 errors.
+  - `dotnet test backend` (Testcontainers Postgres, Docker 29.7.2): **756 passed, 0 failed, 0 skipped** in each of 2 consecutive full runs (734 before, plus 22 new).
+  - New tests:
+    - `Unit/RedactionGuardTests` (4).
+    - `Unit/SecretRedactionTests`: `LoginOutcome.MfaRequired` and `MeResponse` theory cases, and the facts `LoginOutcome_MfaRequired_and_MeResponse_still_print_their_non_secret_members` and `ParentUser_ToString_is_the_id_and_never_the_email`.
+    - `Unit/KeyRingProbeDeleteTests` (3): a throwing delete passes validation and logs Debug 1040 without the path; a real `File.Delete` failure (probe held open without `FileShare.Delete`, Windows) passes; a normal probe leaves no file and logs nothing.
+    - `Integration/S6S7GateFixTests` (10): setup `auth.login.failed` `FamilyId` for `bad_password`, `locked`, `password_too_long`, `contended`; password-login lockout `FamilyId`; regenerate with MFA off → 403 `mfa_required`, nothing counted or audited; setup with a revoked session's token before enrollment returns a secret while confirm with that token is 401 `session_expired`; reset kills challenges created ten years behind and ten years ahead (reset run on a host at real time) with `ExpiresAt == CreatedAt`, consumed one untouched; `login/mfa` with a TOTP code and MFA off → 401 `mfa_challenge_expired`, no counters, no session, no step used; the TOTP verifier's own MFA-off guard directly.
+  - ADR test-list check: items 7, 8, and 9 had no test before (the existing confirm test revokes the session after setup; the existing reset test used one clock; the MFA-off tests covered only recovery codes).
+  - Mutation checks (each reverted, suite green after):
+    - `MfaRequired` override renamed away: guard test, QA test, the `SecretRedactionTests` theory case, and the format fact fail.
+    - `MeResponse` override renamed away: the guard fails and names `MeResponse (Email)`.
+    - Regenerate MFA-off check disabled: the regenerate test fails.
+    - `PasswordFailed` dropping `familyId`, plus `null` on the password-login lockout: all 5 `FamilyId` tests fail.
+    - TOTP verifier guard removed: the verifier test fails; the HTTP test still passes because of the login-flow layer.
+    - Login-flow MFA-off check removed: the HTTP TOTP test fails (`invalid_mfa_code` instead of `mfa_challenge_expired`).
+    - Probe delete failure turned back into a startup failure: 2 probe tests fail.
+- **Gates** (2026-12-01; the reviewers only read and built, QA alone ran tests):
+  - Code review: **approve with condition**. The condition (Low-4, a stale DEVLOG follow-up) was fixed by the lead. Low-1: the redaction guard only covers Identity, properties only, a narrow type set and a narrow word list. Low-2: the 403 `mfa_required` body is duplicated (`AuthProblems` and `MfaRequiredResultHandler`). Low-3: a probe file is left behind after a partial write, and 1040 at Debug hides accumulating probe files.
+  - QA: **pass**. Build 0 warnings. Full suite 756 passed, 0 failed, 0 skipped, in 2 runs. All new tests read and confirmed. QA's own mutation (disabling the regenerate MFA-off check) was caught by 1 test, then reverted and verified. Not run: the `MeResponse` mutation (read only); no CI run.
+  - Security: **N-1 closed; approve with condition C-1**: widen the redaction guard to the whole assembly (excluding migrations) and make the word match case-insensitive with `Key|Credential|Otp|Pin|Jwt|Bearer|Nonce|Salt|Phone`, before any pairing/device record exists. N-3 closed; password-login `auth.login.failed` stays account-scoped by design. Optional: walk inherited members, a sentinel-value content check, an ADR note on password-login `FamilyId`.
+  - Next: one small fix round (C-1 together with Low-1, Low-2, Low-3), then a QA re-run.
+- **Follow-ups**:
+  - ADR-0002 "Secret storage" says the startup check is to "create and delete a probe file, or equivalent". The delete is now best effort (create + write is the proof). Done: the lead updated ADR-0002 line 48 to say so (best-effort delete, event 1040).
+  - Password-login `auth.login.failed` still has no `FamilyId` (out of scope; it is written before the membership is read in most paths).
+  - N-2 (owner-only key-ring permissions) and N-4 (audit of use on a dead session) remain as tracked (DP gate, S8).
+
+---
+
+### 2026-12-01 — ADR-0002 text synced with the S6/S7 review fixes
+- **Area**: docs
+- **By**: solution-architect (edit), family-safety-lead (check and log)
+- **Change**: `docs/decisions/ADR-0002-parent-totp-mfa.md` only. Docs only; the design is unchanged.
+  - `login/mfa` step 4, order of checks, error table and test list: if the reloaded account has MFA off, the challenge is dead for **both** TOTP and recovery code (401 `mfa_challenge_expired`, nothing counted, no session). The verifier-level guard is kept as the second layer.
+  - Setup explicitly has **no** live-`sid` check (it only stores a 15-minute pending secret behind the password; confirm re-checks the `sid`). Endpoints table, order of checks and a new test item updated.
+  - Kill rule: the reset selects challenges with `ExpiresAt > CreatedAt` and does not compare against a clock. The outstanding-cap selection still uses the injected clock but writes the same fixed value. Reset paragraph, outstanding cap and implementation rules updated.
+  - New review-log line dated 2026-12-01.
+- **Why**: DEVLOG follow-up "ADR-0002 text" from the S6/S7 review fixes entry below. Each point was checked against `ParentMfaLogin.cs`, `TotpEnrollment.cs`, `MfaReset.cs` and `MfaChallenges.cs`.
+- **Verification**: the architect rewrote the whole file (no Edit tool). The lead checked that all 20 headings are still present and that the diff against 2a4e194 grew by about 4 lines net. No code was changed and nothing was run.
+- **Gates**: code-review / QA / security: n/a (docs only). The S6/S7 re-review is running separately.
+- **Follow-ups**:
+  - The ADR test list now names three cases that may not have tests yet: setup with a revoked-session token still works while confirm returns 401; the reset run on a clock far behind and far ahead; the MFA-off guard on the TOTP path at verifier level. To be compared with the QA re-gate; add any missing tests before the S6/S7 commit.
+  - `MfaReset.cs` audits `ActorType = System`, while the ADR requires `operator` plus `operatorId`. This is already a tracked pre-production gate (MfaReset operator gate), not new drift.
+
+---
+
 ### 2026-12-01 — S6/S7 review fixes
 - **Area**: backend / security
 - **By**: backend-developer
@@ -59,7 +141,11 @@ An automatic, file-level audit trail (time, tool, file, agent — no contents) i
     - **Regenerate under-lock `sid` re-check** removed: the hook test fails (200). Removing only the pre-check is not caught, by design: the under-lock check alone gives the same outcome.
     - **Kills reverted to `now`**: the 5-attempt and outstanding-cap tests fail. The lagging-host assertion also fails on its own (200 instead of `mfa_challenge_expired`).
     - **Key-ring validator unregistered**: 4 startup tests fail.
-- **Gates**: code-review / QA / security: pending re-review.
+- **Gates** (re-review 2026-12-01; the code had already been committed by the user as cc784ac "Parental control" before the gates ran):
+  - Code review: **approve**. #1, #2, #3, #5, #6, #7 closed. New low items: no `FamilyId` on setup `auth.login.failed`; a failed delete of the startup probe file fails startup; regenerate with MFA off counts a wrong code instead of 403 `mfa_required` (ADR mismatch); `ParentUser.ToString` and `MeResponse` print the email. Info: the limit of the `CreatedAt` kill under clock skew.
+  - QA: **pass with findings**. Independent runs: build 0 warnings; full suite 734 passed, 0 failed, 0 skipped, in 3 runs (Docker Postgres, no flakiness). S6S7-1 and S6S7-2 closed. A new failing test `Unit/LoginOutcomeRedactionQaTests` shows that `LoginOutcome.MfaRequired.ToString()` prints the `mfaToken`. Harness note: stray `testhost` processes and parallel runs caused "deps.json not found" crashes, not code defects.
+  - Security: **approve with condition**. M-A, L-1, L-3, L-7 closed. L-4 is only partly closed. **Condition N-1**: redact `LoginOutcome.MfaRequired` and add a reflection guard test (same defect as QA). N-2 (owner-only permissions on the key-ring directory and files): DP pre-production gate. N-3 (`FamilyId` on setup password failures and on password-login lockout) and N-4 (optional audit of use on a dead session): S8.
+  - Result: S6/S7 is **not done** until the N-1 fix lands and passes the re-gates.
 - **Follow-ups**:
   - ADR-0002 text (architect, in parallel): setup keeps no live-`sid` check; the `login/mfa` MFA-off dead-challenge rule now applies to both methods; the reset kill filter is clock-free.
   - Regenerate does not return 403 `mfa_required` when `TwoFactorEnabled` is false under the lock (ADR order). A wrong code is counted instead. Since a reset revokes every session, the new live-`sid` check makes this practically unreachable. It is not changed here.

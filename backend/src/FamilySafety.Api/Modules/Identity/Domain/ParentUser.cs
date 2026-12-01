@@ -22,6 +22,12 @@ public class ParentUser : IdentityUser<Guid>
     /// <summary>Highest RFC 6238 time step already accepted; used for replay protection.</summary>
     public long? TotpLastUsedStep { get; set; }
 
+    /// <summary>
+    /// The Id only. <see cref="IdentityUser{TKey}.ToString"/> returns <c>UserName</c>, which is the email; an
+    /// entity logged or interpolated by mistake must not print personal data (ADR-0004).
+    /// </summary>
+    public override string ToString() => Id.ToString();
+
     public static ParentUser Create(string email, DateTimeOffset now) => new()
     {
         Id = Guid.CreateVersion7(now),

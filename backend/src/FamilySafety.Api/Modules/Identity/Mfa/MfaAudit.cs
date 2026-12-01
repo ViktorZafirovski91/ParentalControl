@@ -47,12 +47,13 @@ internal static class MfaAudit
     }
 
     /// <summary>Password failure of a bearer-authenticated step (setup): <c>auth.login.failed</c> per the ADR-0002 checklist.</summary>
-    public static AuditEntry PasswordFailed(Guid userId, string reason, Guid? sessionId) =>
+    public static AuditEntry PasswordFailed(Guid userId, string reason, Guid? sessionId, Guid? familyId) =>
         new(AuthAuditEvents.LoginFailed, AuditOutcome.Failure)
         {
             ActorType = AuditActorType.Parent,
             ActorUserId = userId,
             SessionId = sessionId,
+            FamilyId = familyId,
             Data = new Dictionary<string, object?> { [AuditDataKeys.Reason] = reason },
         };
 
