@@ -14,6 +14,11 @@ public static class ProblemCodes
     public const string InvalidRefreshToken = "invalid_refresh_token";
     public const string RefreshTokenSuperseded = "refresh_token_superseded";
     public const string RefreshTokenReused = "refresh_token_reused";
+    public const string InvalidMfaCode = "invalid_mfa_code";
+    public const string MfaChallengeExpired = "mfa_challenge_expired";
+    public const string MfaAlreadyEnabled = "mfa_already_enabled";
+    public const string MfaSetupNotStarted = "mfa_setup_not_started";
+    public const string MfaSetupExpired = "mfa_setup_expired";
 
     // Generic codes for problems produced by the framework (routing, binding, unhandled exceptions).
     public const string InvalidRequest = "invalid_request";

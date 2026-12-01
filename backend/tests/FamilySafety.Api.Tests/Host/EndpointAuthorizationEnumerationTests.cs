@@ -153,6 +153,41 @@ public sealed class EndpointAuthorizationEnumerationTests(NoDatabaseApiFactory f
     }
 
     [Fact]
+    public async Task S6_S7_endpoints_exist_with_the_expected_effective_policy_and_csrf()
+    {
+        var endpoints = (await EffectivePoliciesAsync()).ToDictionary(e => e.Key);
+
+        var loginMfa = endpoints["POST /api/auth/login/mfa"];
+        Assert.True(loginMfa.Anonymous);
+        Assert.True(loginMfa.Csrf);
+
+        foreach (var key in new[] { "POST /api/auth/mfa/totp/setup", "POST /api/auth/mfa/totp/confirm" })
+        {
+            var e = endpoints[key];
+            Assert.False(e.Anonymous, key);
+            Assert.True(AuthorizationPolicyTests.HasParentRequirements(e.Policy), key);
+            Assert.False(AuthorizationPolicyTests.RequiresMfa(e.Policy), key); // pre-enrollment allow-list
+        }
+
+        Assert.False(endpoints["POST /api/auth/mfa/totp/setup"].Csrf);
+        Assert.True(endpoints["POST /api/auth/mfa/totp/confirm"].Csrf);
+
+        var regenerate = endpoints["POST /api/auth/mfa/recovery-codes/regenerate"];
+        Assert.False(regenerate.Anonymous);
+        Assert.False(regenerate.Csrf);
+        Assert.True(AuthorizationPolicyTests.HasParentRequirements(regenerate.Policy));
+        Assert.True(AuthorizationPolicyTests.RequiresMfa(regenerate.Policy));
+    }
+
+    [Fact]
+    public async Task Every_allow_listed_endpoint_is_now_mapped()
+    {
+        var keys = (await EffectivePoliciesAsync()).Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
+
+        Assert.All(AllowAnonymous.Concat(ParentAllowList).Concat(CsrfProtected), key => Assert.Contains(key, keys));
+    }
+
+    [Fact]
     public async Task Cookie_endpoints_that_exist_carry_the_csrf_filter_and_no_other_endpoint_claims_it()
     {
         var endpoints = await EffectivePoliciesAsync();

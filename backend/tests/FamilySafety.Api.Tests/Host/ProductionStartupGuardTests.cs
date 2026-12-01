@@ -26,6 +26,7 @@ public class ProductionStartupGuardTests
         ["Auth:Jwt:SigningKeys:0:Secret"] = ProductionSecret,
         ["Auth:Jwt:SigningKeys:0:Active"] = "true",
         ["Network:ForwardedHeaders:Mode"] = "Direct",
+        ["Auth:DataProtection:KeysPath"] = TestDataProtectionKeys.Directory,
     };
 
     private sealed class ProductionFactory(Dictionary<string, string?> configuration) : WebApplicationFactory<Program>
@@ -106,6 +107,16 @@ public class ProductionStartupGuardTests
         config.Remove("Network:ForwardedHeaders:Mode");
 
         Assert.Contains(ForwardedHeadersSettingsValidator.ModeMissingMessage, StartupFailure(config), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Missing_data_protection_key_ring_path_fails_startup()
+    {
+        // ADR-0002: an ephemeral key ring would make every stored TOTP secret undecryptable after a restart.
+        var config = ValidProductionConfig();
+        config.Remove("Auth:DataProtection:KeysPath");
+
+        Assert.Contains(FamilySafety.Api.Modules.Identity.Tokens.AuthOptionsValidator.KeysPathMissingMessage, StartupFailure(config), StringComparison.Ordinal);
     }
 
     [Fact]

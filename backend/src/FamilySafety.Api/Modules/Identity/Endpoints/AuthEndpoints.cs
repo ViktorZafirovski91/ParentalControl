@@ -1,4 +1,3 @@
-using System.Globalization;
 using FamilySafety.Api.Infrastructure.Http;
 using FamilySafety.Api.Modules.Audit;
 using FamilySafety.Api.Modules.Identity.Authorization;
@@ -56,6 +55,8 @@ public static class AuthEndpoints
             .RequireAuthorization(AuthPolicies.Parent)
             .RequireRateLimiting(AuthRateLimitPolicies.Refresh)
             .WithName("LogoutAllSessions");
+
+        group.MapMfaEndpoints();
 
         return app;
     }
@@ -147,17 +148,9 @@ public static class AuthEndpoints
             case LoginOutcome.MfaRequired mfa:
                 return TypedResults.Ok(new MfaRequiredResponse("mfa_required", mfa.MfaToken, mfa.ExpiresAt, MfaRequiredResponse.SupportedMethods));
             case LoginOutcome.InvalidCredentials:
-                return ApiProblem.Create(
-                    StatusCodes.Status401Unauthorized,
-                    ProblemCodes.InvalidCredentials,
-                    "The email address or password is incorrect.");
+                return AuthProblems.InvalidCredentials();
             case LoginOutcome.Locked locked:
-                http.Response.Headers.RetryAfter = locked.RetryAfterSeconds.ToString(CultureInfo.InvariantCulture);
-                return ApiProblem.Create(
-                    StatusCodes.Status423Locked,
-                    ProblemCodes.AccountLocked,
-                    "The account is temporarily locked. Try again later.",
-                    extensions: new Dictionary<string, object?> { ["retryAfter"] = locked.RetryAfterSeconds });
+                return AuthProblems.Locked(http, locked.RetryAfterSeconds);
             default:
                 throw new InvalidOperationException($"Unhandled login outcome {outcome.GetType().Name}.");
         }
@@ -185,10 +178,7 @@ public static class AuthEndpoints
                     "This refresh token was already used. The session has been ended for safety. Sign in again.");
             case RefreshOutcome.SessionExpired:
                 RefreshTokenCookie.Clear(http.Response);
-                return ApiProblem.Create(
-                    StatusCodes.Status401Unauthorized,
-                    ProblemCodes.SessionExpired,
-                    "The session is no longer valid. Sign in again.");
+                return AuthProblems.SessionExpired();
             case RefreshOutcome.InvalidToken:
                 RefreshTokenCookie.Clear(http.Response);
                 return ApiProblem.Create(

@@ -18,6 +18,7 @@ public class AuthOptionsValidatorTests
             Audience = "audience",
             SigningKeys = keys.Length > 0 ? [.. keys] : [new SigningKeyOptions { KeyId = "k1", Secret = RandomSecret(), Active = true }],
         },
+        DataProtection = new DataProtectionKeyOptions { KeysPath = Path.Combine(Path.GetTempPath(), "dp-keys") },
     };
 
     private static ValidateResult Validate(AuthOptions options, string environment = "Production") =>
@@ -276,6 +277,59 @@ public class AuthOptionsValidatorTests
     public void Empty_cors_list_is_valid_for_the_same_origin_topology()
     {
         Assert.True(Validate(Valid()).Result.Succeeded);
+    }
+
+    // ----- ADR-0002: Data Protection key ring and MFA issuer (S6) -----
+
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Staging")]
+    [InlineData("Testing")]
+    public void Missing_key_ring_path_fails_outside_development(string environment)
+    {
+        var options = Valid();
+        options.DataProtection.KeysPath = null;
+
+        Assert.Contains(AuthOptionsValidator.KeysPathMissingMessage, Validate(options, environment).Messages, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Missing_key_ring_path_is_allowed_in_development()
+    {
+        var options = Valid();
+        options.DataProtection.KeysPath = "";
+
+        Assert.True(Validate(options, "Development").Result.Succeeded);
+    }
+
+    [Fact]
+    public void Relative_key_ring_path_fails_without_echoing_it()
+    {
+        var options = Valid();
+        options.DataProtection.KeysPath = "relative-dp-keys-dir";
+
+        var messages = Validate(options).Messages;
+
+        Assert.Contains(AuthOptionsValidator.KeysPathNotAbsoluteMessage, messages, StringComparison.Ordinal);
+        Assert.DoesNotContain("relative-dp-keys-dir", messages, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("Family:Safety")]
+    [InlineData("an-issuer-name-that-is-far-too-long-for-an-authenticator-label-xyz")]
+    public void Invalid_mfa_issuer_fails(string issuer)
+    {
+        var options = Valid();
+        options.Mfa.Issuer = issuer;
+
+        Assert.Contains(AuthOptionsValidator.IssuerInvalidMessage, Validate(options).Messages, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Mfa_issuer_defaults_to_family_safety()
+    {
+        Assert.Equal("FamilySafety", new AuthOptions().Mfa.Issuer);
     }
 
     private sealed class FakeEnvironment(string name) : IHostEnvironment

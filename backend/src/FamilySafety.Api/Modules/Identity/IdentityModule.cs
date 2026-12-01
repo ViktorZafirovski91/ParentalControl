@@ -7,6 +7,10 @@ using FamilySafety.Api.Modules.Identity.Domain;
 using FamilySafety.Api.Modules.Identity.Endpoints;
 using FamilySafety.Api.Modules.Identity.Lockout;
 using FamilySafety.Api.Modules.Identity.Login;
+using FamilySafety.Api.Modules.Identity.Mfa;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.DataProtection.KeyManagement;
+using Microsoft.AspNetCore.DataProtection.Repositories;
 using FamilySafety.Api.Modules.Identity.Passwords;
 using FamilySafety.Api.Modules.Identity.RateLimiting;
 using FamilySafety.Api.Modules.Identity.Registration;
@@ -32,6 +36,10 @@ public static class IdentityModule
         services.AddValidatedOptions<AuthRateLimitOptions, AuthRateLimitOptionsValidator>(AuthRateLimitOptions.SectionPath);
         services.AddValidatedOptions<AuthOptions, AuthOptionsValidator>(AuthOptions.SectionPath);
 
+        // Second AuthOptions validator (same ValidateOnStart): the key-ring directory must exist or be creatable and
+        // be writable. Kept apart from AuthOptionsValidator because it touches the file system.
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<AuthOptions>, KeyRingDirectoryValidator>());
+
         // No AddSignInManager (ADR-0001 H1): its password check calls a TwoFactorRememberMe cookie scheme this
         // host does not have, which throws for every MFA user. The password step lives on UserManager.
         services.AddIdentityCore<ParentUser>(ConfigureIdentity)
@@ -54,6 +62,13 @@ public static class IdentityModule
                 AccountAttemptOptions.InvalidTimeoutMessage)
             .ValidateOnStart();
         services.AddScoped<ICurrentParent, CurrentParent>();
+        services.AddScoped<ParentMfaLogin>();
+        services.AddScoped<MfaCodeVerifier>();
+        services.AddScoped<TotpEnrollment>();
+        services.AddScoped<RecoveryCodeRegeneration>();
+        services.AddScoped<MfaReset>();
+        services.AddSingleton<TotpSecretProtector>();
+        AddTotpDataProtection(services);
 
         services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer();
         services.AddSingleton<IConfigureOptions<JwtBearerOptions>, JwtBearerOptionsSetup>();
@@ -95,6 +110,18 @@ public static class IdentityModule
                         QueueLimit = 0,
                     });
             });
+            options.AddPolicy(AuthRateLimitPolicies.Mfa, http =>
+            {
+                var limit = http.RequestServices.GetRequiredService<IOptions<AuthRateLimitOptions>>().Value.Mfa;
+                return RateLimitPartition.GetFixedWindowLimiter(
+                    RateLimitingSetup.ClientPartitionKey(http),
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = limit.PermitLimit,
+                        Window = limit.Window,
+                        QueueLimit = 0,
+                    });
+            });
             options.AddPolicy(AuthRateLimitPolicies.Login, http =>
             {
                 var limit = http.RequestServices.GetRequiredService<IOptions<AuthRateLimitOptions>>().Value.Login;
@@ -121,6 +148,27 @@ public static class IdentityModule
         app.MapAuthEndpoints();
         app.MapMeEndpoints();
         return app;
+    }
+
+    /// <summary>Data Protection application name: keys are shared by every instance of this application.</summary>
+    public const string DataProtectionApplicationName = "FamilySafety";
+
+    /// <summary>
+    /// ADR-0002 "Secret storage": a stable application name and a file-system key ring at
+    /// <c>Auth:DataProtection:KeysPath</c> (a mounted volume). The path is mandatory outside Development
+    /// (<see cref="AuthOptionsValidator"/>, validated at startup); without it Development keeps the framework default.
+    /// Key-at-rest protection (certificate or KMS) is a pre-production gate.
+    /// </summary>
+    private static void AddTotpDataProtection(IServiceCollection services)
+    {
+        services.AddDataProtection().SetApplicationName(DataProtectionApplicationName);
+        services.AddOptions<KeyManagementOptions>().Configure<IOptions<AuthOptions>, ILoggerFactory>((keys, auth, loggerFactory) =>
+        {
+            if (auth.Value.DataProtection.KeysPath is { Length: > 0 } path)
+            {
+                keys.XmlRepository = new FileSystemXmlRepository(new DirectoryInfo(path), loggerFactory);
+            }
+        });
     }
 
     private static void ConfigureIdentity(IdentityOptions options)

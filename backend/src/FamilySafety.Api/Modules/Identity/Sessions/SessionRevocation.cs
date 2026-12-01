@@ -1,6 +1,7 @@
 using FamilySafety.Api.Infrastructure.Persistence;
 using FamilySafety.Api.Modules.Audit;
 using FamilySafety.Api.Modules.Identity.Domain;
+using FamilySafety.Api.Modules.Identity.Persistence;
 using Microsoft.EntityFrameworkCore;
 
 namespace FamilySafety.Api.Modules.Identity.Sessions;
@@ -73,28 +74,55 @@ public sealed class SessionRevocation(AppDbContext db, IAuditLog auditLog, TimeP
         return revoked;
     }
 
+    /// <summary>Revoke-all with RETURNING. Identifiers are constants (no injection surface); values are parameters.</summary>
+    private const string RevokeAllSql = $$"""
+        UPDATE {{IdentitySchema.Name}}.{{IdentitySchema.AuthSessionsTable}} SET "RevokedAt" = {0}, "RevokedReason" = {1}
+        WHERE "UserId" = {2} AND "RevokedAt" IS NULL
+        RETURNING "Id" AS "Value"
+        """;
+
     /// <summary>
     /// Revokes every live session of <paramref name="userId"/> (H2: credential changes, logout-all, enrollment).
-    /// Writes <c>auth.sessions.revoked_all</c> with the count only when at least one session was revoked (the
-    /// triggering operation, for example an MFA reset, writes its own event). Returns the number revoked.
+    /// Writes <c>auth.sessions.revoked_all</c> with the count. By default (logout-all) only when at least one
+    /// session was revoked. Credential and MFA-state triggers (enrollment, MFA reset, future password change) pass
+    /// <paramref name="credentialChange"/> = true: <c>auth.sessions.revoked_all</c> is then always written, also
+    /// with a count of 0, plus one <c>auth.session.revoked</c> per revoked session (ADR-0001 revocation rules,
+    /// ADR-0002 checklist). Returns the number revoked.
     /// </summary>
-    public async Task<int> RevokeAllSessionsAsync(Guid userId, string reason, AuditActorType actor, CancellationToken cancellationToken)
+    public async Task<int> RevokeAllSessionsAsync(
+        Guid userId, string reason, AuditActorType actor, CancellationToken cancellationToken, bool credentialChange = false)
     {
         var (revoked, ambient) = await InTransactionAsync(async () =>
         {
             var now = timeProvider.GetUtcNow();
-            var count = await db.Set<AuthSession>()
-                .Where(s => s.UserId == userId && s.RevokedAt == null)
-                .ExecuteUpdateAsync(s => s
-                    .SetProperty(x => x.RevokedAt, now)
-                    .SetProperty(x => x.RevokedReason, reason), cancellationToken);
-            if (count == 0)
+
+            // RETURNING names exactly the rows this statement revoked (a concurrent logout may revoke one first).
+            // The table name comes from compile-time constants; every value is a parameter ({0}..{2}).
+            var ids = await db.Database.SqlQueryRaw<Guid>(RevokeAllSql, now, reason, userId).ToListAsync(cancellationToken);
+            var count = ids.Count;
+            if (count == 0 && !credentialChange)
             {
                 return 0;
             }
 
             var familyId = await db.Set<FamilyMembership>().AsNoTracking()
                 .Where(m => m.UserId == userId).Select(m => (Guid?)m.FamilyId).SingleOrDefaultAsync(cancellationToken);
+            if (credentialChange)
+            {
+                // ADR-0002 checklist: credential/MFA triggers also audit each revoked session.
+                foreach (var id in ids)
+                {
+                    auditLog.Record(new AuditEntry(AuthAuditEvents.SessionRevoked, AuditOutcome.Success)
+                    {
+                        ActorType = actor,
+                        ActorUserId = userId,
+                        FamilyId = familyId,
+                        SessionId = id,
+                        Data = new Dictionary<string, object?> { [AuditDataKeys.Reason] = reason },
+                    });
+                }
+            }
+
             auditLog.Record(new AuditEntry(AuthAuditEvents.SessionsRevokedAll, AuditOutcome.Success)
             {
                 ActorType = actor,

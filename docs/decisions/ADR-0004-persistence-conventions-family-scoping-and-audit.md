@@ -1,9 +1,9 @@
 # ADR-0004: Persistence conventions, Family entity and family scoping, Audit module contract
 
 - Status: **Accepted** (2026-11-27), with conditions: IP address and user-agent storage stays off until the brief 08 legal review clears it, and the retention job plus the M7, M8, L1, L2, and L3 items are pre-production gates.
-- Date: 2026-11-27 (proposed), 2026-11-27 (accepted; S1/S2 implemented), 2026-11-27 (security re-review text fixes)
+- Date: 2026-11-27 (proposed), 2026-11-27 (accepted; S1/S2 implemented), 2026-11-27 (security re-review text fixes), 2026-12-01 (S6/S7 reviews: `operator` actor type, per-key allow-list entries, `FamilyId`/`step` on MFA events)
 - Deciders: solution-architect, user (client info default off; retention periods), security-privacy-reviewer
-- Related: brief 06 (modular monolith, core entities Parent / AuditEvent, audit logs, retention), brief 07 (privacy and audit: access history), brief 08 (RBAC, audit trail, retention, export/deletion, legal review), CLAUDE.md rules 5–6, ADR-0001; `docs/decisions/auth-slice-plan.md`
+- Related: brief 06 (modular monolith, core entities Parent / AuditEvent, audit logs, retention), brief 07 (privacy and audit: access history), brief 08 (RBAC, audit trail, retention, export/deletion, legal review), CLAUDE.md rules 5–6, ADR-0001, ADR-0002; `docs/decisions/auth-slice-plan.md`
 
 ## Context
 
@@ -50,9 +50,11 @@ Emails are personal data: they are stored once, in `identity.users`, and not cop
 
 ### Audit module (`Modules/Audit`)
 - Public contract: `IAuditLog.Record(AuditEntry entry)`. It adds the event to the current `AppDbContext` unit of work, so the event commits atomically with the state change. For outcomes that have no state change (failed login, superseded refresh), `RecordAndSaveAsync` saves immediately.
-- `AuditEvent` / `audit.audit_events`: `Id` (Guid v7), `OccurredAt`, `EventType` (dotted string, max 100), `Severity` (`info`|`warning`), `Outcome` (`success`|`failure`), `ActorType` (`parent`|`anonymous`|`system`), `ActorUserId?`, `FamilyId?`, `SessionId?`, `IpAddress?`, `UserAgent?` (max 256), `Data` (`jsonb`, small allow-listed fields such as `reason`, `attemptsRemaining`; never secrets, emails, or codes), `SchemaVersion` (int, starts at 1).
+- `AuditEvent` / `audit.audit_events`: `Id` (Guid v7), `OccurredAt`, `EventType` (dotted string, max 100), `Severity` (`info`|`warning`), `Outcome` (`success`|`failure`), `ActorType` (`parent`|`anonymous`|`system`|`operator`), `ActorUserId?`, `FamilyId?`, `SessionId?`, `IpAddress?`, `UserAgent?` (max 256), `Data` (`jsonb`, small allow-listed fields such as `reason`, `attemptsRemaining`; never secrets, emails, or codes), `SchemaVersion` (int, starts at 1).
 - Indexes: (`FamilyId`, `OccurredAt` desc), (`ActorUserId`, `OccurredAt` desc), (`EventType`, `OccurredAt` desc).
 - Append-only: there is no update or delete API. Deletion happens only through the retention job.
+- **`ActorType = operator` (S6/S7 review, approved)**: a named support operator running an out-of-band administrative action (first user: manual MFA reset, ADR-0002), as opposed to `system` (the application acting on its own, for example a retention job). The operator is identified by the **allow-listed `Data` key `operatorId`**: an opaque identifier taken from the configured operator list (not a person's name, not an email, not a free-text field). `ActorUserId` is the **subject** account (consistent with the anonymous-event rule in ADR-0001), never the operator. Brief 07 access history renders `operator` events as "support action on your account", with no operator identifier shown to the parent. The `ActorType` column is a string, so this needs no migration, but the `AuditEntry` type and its validation must accept the value.
+- **`FamilyId` and `step` on MFA events**: every `auth.mfa.*` event, and `auth.lockout.started` raised by an MFA step, carries `FamilyId` (resolved from the subject's membership) and `Data.step` (`login_mfa` | `setup` | `confirm` | `regenerate` | `reset`). Brief 07's access history reads by (`FamilyId`, `OccurredAt`); without `FamilyId` the MFA failures of a family would not appear. Pre-production item, see below.
 
 ### Client information (user decision, final until legal review)
 - `Audit:RecordClientInfo` controls IP address and user-agent storage in **both** `audit.audit_events` and `identity.auth_sessions`. **Default: `false`.** With it off, both columns are written as null. The switch stays so the brief 07 "access history" can be enabled once the brief 08 legal review clears it. The code already defaults to `false` (`AuditOptions.RecordClientInfo` and `appsettings.json`; fixed in the S0–S3 review fixes). The session-side write (S4) must honour the same switch.
@@ -74,8 +76,13 @@ The **retention job** (a hosted background service, batched deletes by indexed t
 - **M7**: PIA and data-flow entries for every identity and audit field (brief 08 acceptance criteria). If client info is enabled, store IPs truncated (IPv4 /24, IPv6 /48) unless the legal review justifies the full address.
 - **M8**: a separate ADR for account and family deletion and data export (brief 08 "configurable retention, export, and deletion"), including what happens to audit rows of a deleted account. Also a consent/terms-version record: the accepted terms/privacy-notice version and timestamp stored at registration. This needs a new column or table, so plan it as an additive migration.
 - **L1**: a startup guard that refuses to start outside Development when the connection string sets Npgsql `Include Error Detail=true` (it would put emails from unique violations into exceptions and logs).
-- **L2**: per-key value allow-lists for audit `Data` (for example `reason` only from the enumerated reason codes, `attemptsRemaining` only a small integer), on top of today's key allow-list and code-like value rule.
+- **L2**: per-key value allow-lists for audit `Data` (for example `reason` only from the enumerated reason codes, `attemptsRemaining` only a small integer), on top of today's key allow-list and code-like value rule. **Per event type where the key means something different:**
+  - `auth.mfa.reset`: `reason` = a **ticket id only**, fixed pattern (for example `[A-Z]{2,6}-[0-9]{1,8}`); `operatorId` = an opaque id from the configured operator list; no other keys. No names, no emails, no free text.
+  - `auth.mfa.*` and `auth.lockout.started` from MFA steps: `step` from the fixed set above.
+  - Other events keep the shared enumerated-reason rule.
+  An allow-list that is global per key would either reject the ticket id or let free text through `reason` for every event, so the check is keyed by (`EventType`, key).
 - **L3**: the application DB role has `INSERT` and `SELECT` only on `audit.audit_events` (no `UPDATE`/`DELETE`). The retention job uses a separate role that has `DELETE` on that table. Migrations run under a third, owner role.
+- **MFA audit shape**: `FamilyId` and `Data.step` on every MFA audit event (above), with a test per event type.
 
 ## Consequences
 - The schema-per-module layout makes ownership visible and keeps the option of later extraction, at the cost of more verbose EF configuration.
@@ -83,18 +90,22 @@ The **retention job** (a hosted background service, batched deletes by indexed t
 - Audit writes share the request transaction, so a failed state change never leaves a "success" audit record.
 - With client info off, the brief 07 access history can show event types and times but not device or location hints until the legal review clears it.
 - Three DB roles (app, retention, migration) add deployment configuration.
+- Operator-run actions are attributable (`operator` + `operatorId`) without exposing the operator to the parent, and the ticket-only `reason` keeps personal data out of audit rows.
 
 ## Alternatives
 - A separate DbContext per module: cleaner isolation, but cross-module transactions (state + audit) get harder. Rejected for now.
 - A `FamilyId` column directly on `ParentUser`: simpler, but it blocks co-parents. A membership table costs one join.
 - Audit through domain events plus an outbox: unnecessary until audit is consumed asynchronously.
 - Storing client info by default (the original proposal): rejected by the user until the legal review.
+- Recording the operator as `ActorType = system` with the operator in a free-text `reason`: rejected (unaccountable, and free text invites personal data).
+- Recording the operator in `ActorUserId`: rejected (it would break "ActorUserId is the subject account" and brief 07 rendering).
 
 ## What would change this decision
-Co-parent / multi-family support (drop the unique `UserId`, add family selection to tokens), audit volume that needs its own store, or a legal review outcome that changes retention or client-info storage.
+Co-parent / multi-family support (drop the unique `UserId`, add family selection to tokens), audit volume that needs its own store, a legal review outcome that changes retention or client-info storage, or operator actions moving to an authenticated admin UI (then operators become real principals and `operatorId` maps to them).
 
 ## Review log
 - 2026-11-27: Proposed by solution-architect. S1 (identity model, first migration) and S2 (Audit module) implemented.
 - 2026-11-27: User decisions: `Audit:RecordClientInfo` defaults to false for both audit rows and sessions until the brief 08 legal review clears it; retention 12 months audit, sessions 30 days, challenges and consumed refresh tokens 7 days; retention job as a pre-production gate.
 - 2026-11-27: security-privacy-reviewer findings incorporated: H2 reconciled (membership re-read on refresh replaces "next access token"); `family_role` added to the scoping contract; pre-production gates M7, M8, L1, L2, L3 recorded. Status set to Accepted.
 - 2026-11-27: Security re-review text fixes. X3: removed the stale note that the code defaults `Audit:RecordClientInfo` to true (it defaults to false). (b): explicit `family_role` ↔ `FamilyMembership.Role` mapping that fails closed on unknown values.
+- 2026-12-01: S6/S7 reviews. `ActorType = operator` and allow-listed `Data.operatorId` approved for operator-run actions (manual MFA reset); L2 allow-lists keyed by (`EventType`, key) with a ticket-id-only `reason` for `auth.mfa.reset`; `FamilyId` and `Data.step` required on MFA audit events (brief 07 access history).

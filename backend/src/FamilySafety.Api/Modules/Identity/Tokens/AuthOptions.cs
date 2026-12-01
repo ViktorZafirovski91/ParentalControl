@@ -14,6 +14,30 @@ public sealed class AuthOptions
     public SessionLifetimeOptions Session { get; set; } = new();
 
     public AuthCorsOptions Cors { get; set; } = new();
+
+    public MfaOptions Mfa { get; set; } = new();
+
+    public DataProtectionKeyOptions DataProtection { get; set; } = new();
+}
+
+/// <summary><c>Auth:Mfa</c> (ADR-0002).</summary>
+public sealed class MfaOptions
+{
+    public const int IssuerMaxLength = 64;
+
+    /// <summary>Shown by authenticator apps next to the account; part of the <c>otpauth://</c> URI.</summary>
+    public string Issuer { get; set; } = "FamilySafety";
+}
+
+/// <summary>
+/// <c>Auth:DataProtection</c> (ADR-0002 "Secret storage"). The key ring encrypts every stored TOTP secret, so it
+/// must survive restarts: outside Development startup fails without <see cref="KeysPath"/>. The directory is a
+/// mounted volume, backed up separately from the database. Key material is never committed.
+/// </summary>
+public sealed class DataProtectionKeyOptions
+{
+    /// <summary>Absolute directory of the Data Protection key ring.</summary>
+    public string? KeysPath { get; set; }
 }
 
 public sealed class JwtOptions

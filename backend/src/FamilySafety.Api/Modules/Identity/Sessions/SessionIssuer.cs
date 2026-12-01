@@ -1,3 +1,4 @@
+using System.Text;
 using FamilySafety.Api.Infrastructure.Network;
 using FamilySafety.Api.Infrastructure.Persistence;
 using FamilySafety.Api.Modules.Audit;
@@ -11,6 +12,13 @@ namespace FamilySafety.Api.Modules.Identity.Sessions;
 public sealed record IssuedSession(AuthSession Session, string RefreshToken, IssuedAccessToken AccessToken, DateTimeOffset IssuedAt)
 {
     public bool MfaSatisfied => Session.MfaSatisfiedAt is not null;
+
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Plain("SessionId", Session.Id).Secret(nameof(RefreshToken), RefreshToken).Plain(nameof(AccessToken), AccessToken)
+            .Plain(nameof(IssuedAt), IssuedAt).Plain(nameof(MfaSatisfied), MfaSatisfied);
+        return true;
+    }
 }
 
 /// <summary>
@@ -30,11 +38,21 @@ public sealed class SessionIssuer(
     /// Session for a parent without TOTP (ADR-0002): <c>amr=["pwd"]</c>, absolute expiry
     /// <c>PreEnrollmentLifetime</c> after creation, so an abandoned enrollment dies within that window.
     /// </summary>
-    public IssuedSession CreatePreEnrollmentSession(Guid userId, Guid familyId, FamilyRole role)
+    public IssuedSession CreatePreEnrollmentSession(Guid userId, Guid familyId, FamilyRole role) =>
+        Create(userId, familyId, role, authOptions.Value.Session.PreEnrollmentLifetime, mfaSatisfied: false);
+
+    /// <summary>
+    /// Fully authenticated session after the second factor (TOTP confirm or <c>login/mfa</c>, ADR-0002):
+    /// <c>MfaSatisfiedAt</c> set, so the access token carries <c>amr=["pwd","mfa"]</c>; normal idle/absolute lifetimes.
+    /// </summary>
+    public IssuedSession CreateMfaSession(Guid userId, Guid familyId, FamilyRole role) =>
+        Create(userId, familyId, role, authOptions.Value.Session.AbsoluteLifetime, mfaSatisfied: true);
+
+    private IssuedSession Create(Guid userId, Guid familyId, FamilyRole role, TimeSpan absoluteLifetime, bool mfaSatisfied)
     {
         var lifetimes = authOptions.Value.Session;
         var now = timeProvider.GetUtcNow();
-        var absoluteExpiresAt = now + lifetimes.PreEnrollmentLifetime;
+        var absoluteExpiresAt = now + absoluteLifetime;
         var idleExpiresAt = Min(now + lifetimes.IdleTimeout, absoluteExpiresAt);
 
         // Client info follows the same switch as audit rows (ADR-0004): off by default until the legal review.
@@ -48,7 +66,7 @@ public sealed class SessionIssuer(
             FamilyId = familyId,
             CreatedAt = now,
             AuthenticatedAt = now,
-            MfaSatisfiedAt = null,
+            MfaSatisfiedAt = mfaSatisfied ? now : null,
             LastRefreshedAt = now,
             IdleExpiresAt = idleExpiresAt,
             AbsoluteExpiresAt = absoluteExpiresAt,

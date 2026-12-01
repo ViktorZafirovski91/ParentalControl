@@ -2,6 +2,7 @@ using FamilySafety.Api.Infrastructure.Persistence;
 using FamilySafety.Api.Modules.Audit;
 using FamilySafety.Api.Modules.Identity.Domain;
 using FamilySafety.Api.Modules.Identity.Lockout;
+using FamilySafety.Api.Modules.Identity.Mfa;
 using FamilySafety.Api.Modules.Identity.Passwords;
 using FamilySafety.Api.Modules.Identity.Registration;
 using FamilySafety.Api.Modules.Identity.Sessions;
@@ -172,16 +173,26 @@ public sealed class ParentLogin(
         // MFA enrolled: second factor pending. The access-failed count is NOT reset here (H1).
         if (user.TwoFactorEnabled)
         {
-            var (token, challenge) = AddMfaChallenge(user);
+            // Outstanding-challenge cap (ADR-0002): the new challenge plus at most MaxOutstanding - 1 older live ones.
+            // The kill and the new challenge commit together with this attempt.
+            var now = timeProvider.GetUtcNow();
+            var killed = await attempt.ExecuteAsync(() =>
+                MfaChallenges.KillOldestLiveAsync(db, user.Id, MfaChallenges.MaxOutstandingPerUser - 1, now, none));
+            var (token, challenge) = AddMfaChallenge(user, now);
             await attempt.CommitAsync(none);
+            if (killed > 0)
+            {
+                IdentityLog.MfaChallengesSuperseded(logger, user.Id, killed);
+            }
+
             IdentityLog.MfaChallengeIssued(logger, user.Id, challenge.Id);
             return new LoginOutcome.MfaRequired(token, challenge.ExpiresAt);
         }
 
         // Not enrolled yet (registration or abandoned enrollment): full authentication of a pre-enrollment
         // session (ADR-0002). Counter reset, session, and audit commit together, under the same lock.
-        var membership = await db.Set<FamilyMembership>().AsNoTracking()
-            .SingleOrDefaultAsync(m => m.UserId == user.Id, none)
+        var membership = await attempt.ExecuteAsync(() => db.Set<FamilyMembership>().AsNoTracking()
+            .SingleOrDefaultAsync(m => m.UserId == user.Id, none))
             ?? throw new InvalidOperationException("Parent account has no family membership.");
 
         await attempt.ResetFailuresAsync(none);
@@ -200,9 +211,8 @@ public sealed class ParentLogin(
         return new LoginOutcome.Authenticated(issued, MfaEnrollmentRequired: true);
     }
 
-    private (string Token, MfaChallenge Challenge) AddMfaChallenge(ParentUser user)
+    private (string Token, MfaChallenge Challenge) AddMfaChallenge(ParentUser user, DateTimeOffset now)
     {
-        var now = timeProvider.GetUtcNow();
         var token = OpaqueToken.Generate();
         var challenge = new MfaChallenge
         {

@@ -70,4 +70,46 @@ internal static partial class IdentityLog
     [LoggerMessage(EventId = 1025, EventName = "SessionsRevocationStaged", Level = LogLevel.Debug,
         Message = "Revocation of {Count} sessions of user {UserId} staged in the caller's transaction: {Reason}")]
     public static partial void SessionsRevocationStaged(ILogger logger, Guid userId, int count, string reason);
+
+    // ----- MFA (S6/S7). Never the secret, otpauth URI, codes, recovery codes, or mfaToken. -----
+
+    [LoggerMessage(EventId = 1030, EventName = "MfaLoginSucceeded", Level = LogLevel.Information,
+        Message = "MFA login succeeded: user {UserId}, session {SessionId}, method {Method}")]
+    public static partial void MfaLoginSucceeded(ILogger logger, Guid userId, Guid sessionId, string method);
+
+    [LoggerMessage(EventId = 1031, EventName = "MfaStepFailed", Level = LogLevel.Information,
+        Message = "MFA step {Step} failed: {Reason}")]
+    public static partial void MfaStepFailed(ILogger logger, string step, string reason);
+
+    [LoggerMessage(EventId = 1032, EventName = "MfaChallengeRejected", Level = LogLevel.Information,
+        Message = "MFA challenge rejected as expired (unknown, malformed, consumed, killed, or capped): challenge {ChallengeId}")]
+    public static partial void MfaChallengeRejected(ILogger logger, Guid? challengeId);
+
+    [LoggerMessage(EventId = 1033, EventName = "TotpSetupStarted", Level = LogLevel.Information,
+        Message = "TOTP setup started (pending secret stored): user {UserId}")]
+    public static partial void TotpSetupStarted(ILogger logger, Guid userId);
+
+    [LoggerMessage(EventId = 1034, EventName = "TotpEnrolled", Level = LogLevel.Information,
+        Message = "TOTP enrolled: user {UserId}, new session {SessionId}")]
+    public static partial void TotpEnrolled(ILogger logger, Guid userId, Guid sessionId);
+
+    [LoggerMessage(EventId = 1035, EventName = "RecoveryCodesRegenerated", Level = LogLevel.Information,
+        Message = "Recovery codes regenerated: user {UserId}")]
+    public static partial void RecoveryCodesRegenerated(ILogger logger, Guid userId);
+
+    [LoggerMessage(EventId = 1036, EventName = "MfaResetCompleted", Level = LogLevel.Warning,
+        Message = "Manual MFA reset completed: user {UserId}, {ChallengesKilled} challenges killed")]
+    public static partial void MfaResetCompleted(ILogger logger, Guid userId, int challengesKilled);
+
+    [LoggerMessage(EventId = 1037, EventName = "TotpSecretUnreadable", Level = LogLevel.Error,
+        Message = "Stored TOTP secret of user {UserId} could not be decrypted (wrong user binding or missing key); the code is treated as wrong")]
+    public static partial void TotpSecretUnreadable(ILogger logger, Guid userId);
+
+    [LoggerMessage(EventId = 1038, EventName = "MfaChallengesSuperseded", Level = LogLevel.Information,
+        Message = "Outstanding-challenge cap: {Count} oldest live challenges of user {UserId} killed")]
+    public static partial void MfaChallengesSuperseded(ILogger logger, Guid userId, int count);
+
+    [LoggerMessage(EventId = 1039, EventName = "MfaResetContended", Level = LogLevel.Warning,
+        Message = "Manual MFA reset of user {UserId} not applied: the account row was busy; retry")]
+    public static partial void MfaResetContended(ILogger logger, Guid userId);
 }

@@ -7,7 +7,6 @@ using FamilySafety.Api.Infrastructure.Persistence;
 using FamilySafety.Api.Modules.Audit.Domain;
 using FamilySafety.Api.Modules.Identity.Domain;
 using FamilySafety.Api.Tests.Infrastructure;
-using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -34,15 +33,15 @@ public class LoginTests(PostgresFixture postgres)
             .Where(a => a.ActorUserId == userId && a.EventType == eventType).ToListAsync();
     }
 
-    /// <summary>ADR-0003 harness: before S6, an MFA user is seeded with TwoFactorEnabled and a protected secret.</summary>
+    /// <summary>ADR-0003 harness: an MFA user seeded with TwoFactorEnabled and a secret protected for that user.</summary>
     private async Task SeedMfaAsync(string email)
     {
         await using var scope = postgres.Factory.Services.CreateAsyncScope();
         var users = scope.ServiceProvider.GetRequiredService<UserManager<ParentUser>>();
-        var protector = scope.ServiceProvider.GetRequiredService<IDataProtectionProvider>().CreateProtector("FamilySafety.Identity.Totp.v1");
+        var protector = scope.ServiceProvider.GetRequiredService<FamilySafety.Api.Modules.Identity.Mfa.TotpSecretProtector>();
         var user = (await users.FindByEmailAsync(email))!;
         user.TwoFactorEnabled = true;
-        user.TotpSecretProtected = protector.Protect("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP");
+        user.TotpSecretProtected = protector.Protect(user.Id, FamilySafety.Api.Modules.Identity.Mfa.TotpCodes.NewSecret());
         user.TotpEnabledAt = DateTimeOffset.UtcNow;
         Assert.True((await users.UpdateAsync(user)).Succeeded);
     }

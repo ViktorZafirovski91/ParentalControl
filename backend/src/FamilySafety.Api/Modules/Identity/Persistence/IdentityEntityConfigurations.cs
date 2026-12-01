@@ -10,6 +10,9 @@ public static class IdentitySchema
 {
     public const string Name = "identity";
 
+    /// <summary>Also used by raw SQL (revoke-all), so the statement and the model cannot drift apart.</summary>
+    public const string AuthSessionsTable = "auth_sessions";
+
     public const string UsersNormalizedEmailIndex = "ux_users_normalized_email";
     public const string UsersNormalizedUserNameIndex = "ux_users_normalized_user_name";
 }
@@ -77,7 +80,7 @@ internal sealed class AuthSessionConfiguration : IEntityTypeConfiguration<AuthSe
 {
     public void Configure(EntityTypeBuilder<AuthSession> b)
     {
-        b.ToTable("auth_sessions", IdentitySchema.Name);
+        b.ToTable(IdentitySchema.AuthSessionsTable, IdentitySchema.Name);
         b.HasKey(s => s.Id);
         b.Property(s => s.Id).ValueGeneratedNever();
         b.Property(s => s.RevokedReason).HasMaxLength(AuthSession.RevokedReasonMaxLength);

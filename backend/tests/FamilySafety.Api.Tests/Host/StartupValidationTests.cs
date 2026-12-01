@@ -95,7 +95,7 @@ public class StartupValidationTests
         Assert.Equal(TimeSpan.FromSeconds(2), new AccountAttemptOptions().RowLockTimeout);
     }
 
-    private static string AllMessages(Exception ex)
+    internal static string AllMessages(Exception ex)
     {
         var messages = new List<string>();
         for (var current = ex; current is not null; current = current.InnerException)

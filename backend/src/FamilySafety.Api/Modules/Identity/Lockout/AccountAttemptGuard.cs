@@ -103,6 +103,12 @@ public sealed record CredentialSnapshot(string? PasswordHash, string? SecuritySt
     public bool Matches(ParentUser user) =>
         string.Equals(PasswordHash, user.PasswordHash, StringComparison.Ordinal)
         && string.Equals(SecurityStamp, user.SecurityStamp, StringComparison.Ordinal);
+
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Secret(nameof(PasswordHash), PasswordHash).Secret(nameof(SecurityStamp), SecurityStamp);
+        return true;
+    }
 }
 
 /// <summary>An open attempt on one locked user row. Dispose without <see cref="CommitAsync"/> rolls back.</summary>
@@ -185,6 +191,13 @@ public sealed class AccountAttemptScope(
         }
     }
 
+    /// <inheritdoc cref="ExecuteAsync{T}(Func{Task{T}})"/>
+    public Task ExecuteAsync(Func<Task> work) => ExecuteAsync(async () =>
+    {
+        await work();
+        return 0;
+    });
+
     /// <summary>Saves pending changes (session, audit) and commits, releasing the row lock.</summary>
     public async Task CommitAsync(CancellationToken cancellationToken)
     {
@@ -198,10 +211,24 @@ public sealed class AccountAttemptScope(
 
     public ValueTask DisposeAsync() => transaction.DisposeAsync();
 
-    /// <summary>PostgreSQL 55P03 (lock_not_available), raised directly or wrapped by EF.</summary>
-    internal static bool IsLockTimeout(Exception ex) =>
-        ex is PostgresException { SqlState: PostgresErrorCodes.LockNotAvailable }
-        || ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.LockNotAvailable };
+    /// <summary>
+    /// PostgreSQL 55P03 (lock_not_available), raised directly or wrapped by EF at any depth. A lock timeout inside
+    /// <c>SaveChanges</c> arrives twice wrapped: the execution strategy's "transient failure"
+    /// <see cref="InvalidOperationException"/> around a <see cref="DbUpdateException"/> around the
+    /// <see cref="PostgresException"/>.
+    /// </summary>
+    internal static bool IsLockTimeout(Exception ex)
+    {
+        for (Exception? current = ex; current is not null; current = current.InnerException)
+        {
+            if (current is PostgresException { SqlState: PostgresErrorCodes.LockNotAvailable })
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     // lock_timeout stays in force for the whole transaction, so any later statement that waits too long on
     // another lock is also reported as contention (fail closed) rather than as a 500.

@@ -4,7 +4,14 @@ using System.Security.Cryptography;
 namespace FamilySafety.Api.Modules.Identity.Sessions;
 
 /// <summary>A freshly generated opaque token: the value goes to the client once, only the hash is stored.</summary>
-public sealed record OpaqueTokenValue(string Value, byte[] Hash);
+public sealed record OpaqueTokenValue(string Value, byte[] Hash)
+{
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Secret(nameof(Value), Value).Secret(nameof(Hash), Hash);
+        return true;
+    }
+}
 
 /// <summary>
 /// High-entropy opaque tokens for refresh tokens and MFA challenges (ADR-0001/0002): 32 bytes from

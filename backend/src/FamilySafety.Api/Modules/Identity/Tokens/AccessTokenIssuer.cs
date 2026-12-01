@@ -6,7 +6,14 @@ using Microsoft.IdentityModel.Tokens;
 
 namespace FamilySafety.Api.Modules.Identity.Tokens;
 
-public sealed record IssuedAccessToken(string Token, DateTimeOffset ExpiresAt, TimeSpan Lifetime);
+public sealed record IssuedAccessToken(string Token, DateTimeOffset ExpiresAt, TimeSpan Lifetime)
+{
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Secret(nameof(Token), Token).Plain(nameof(ExpiresAt), ExpiresAt).Plain(nameof(Lifetime), Lifetime);
+        return true;
+    }
+}
 
 /// <summary>
 /// Mints HS256 access tokens signed with the active key (header carries <c>kid</c>). Claims per ADR-0001:

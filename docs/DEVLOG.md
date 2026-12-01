@@ -20,6 +20,105 @@ An automatic, file-level audit trail (time, tool, file, agent — no contents) i
 
 ---
 
+### 2026-12-01 — S6/S7 review fixes
+- **Area**: backend / security
+- **By**: backend-developer
+- **Change**:
+  - **Regenerate requires a live session** (QA S6S7-1, security L-1, code review #2). `mfa/recovery-codes/regenerate` checks the token's `sid` before the lock and again under it (through `ExecuteAsync`). A missing, revoked, or expired session gets 401 `session_expired`: nothing is changed, counted, or audited as a failure. The check is now shared as `Sessions/SessionLiveness.cs` (confirm uses the same helper). Setup is unchanged: it keeps its password requirement and the window the ADR accepts. Adding the check there would change a pinned QA behaviour (409 for an old pre-enrollment token).
+  - **Key ring** (security M-A, QA S6S7-2, security L-7). New `Mfa/KeyRingDirectoryValidator.cs` is a second `IValidateOptions<AuthOptions>` and runs under the existing `ValidateOnStart`. `KeysPath` must be a directory that exists or can be created, and a probe file must be creatable, writable, and deletable there. A path that is a file fails startup. The messages never include the path or an exception text.
+  - **Redacting `ToString`** (security L-4). `Identity/Redaction.cs` plus `PrintMembers` overrides print `[redacted]` (or `null`) for every secret member. Covered: `RegisterRequest`, `LoginRequest`, `LoginMfaRequest`, `TotpSetupRequest`, `TotpCodeRequest` (the confirm and regenerate body), `TotpSetupResponse`, `TotpEnrolledResponse`, `RecoveryCodesResponse`, plus `AuthenticatedResponse`, `MfaRequiredResponse`, `IssuedSession`, `IssuedAccessToken`, `OpaqueTokenValue`, `CredentialSnapshot`, `TotpSetupOutcome.Started`, `TotpConfirmOutcome.Enrolled`, and `RegenerateOutcome.Regenerated`. Email is redacted too.
+  - **Recovery codes require `TwoFactorEnabled`** (code review #1), in two independent layers:
+    - `MfaCodeVerifier.UseRecoveryCodeAsync` returns false when MFA is off.
+    - `ParentMfaLogin` treats a challenge whose reloaded account has MFA off as dead (401 `mfa_challenge_expired`, nothing counted, no session), per ADR-0002 "Login with MFA" step 4. This applies to both methods.
+  - **Challenge kill is `ExpiresAt = CreatedAt`** (code review #3). This covers the outstanding cap (`MfaChallenges.KillOldestLiveAsync`), the manual reset (its filter no longer uses a clock: `ExpiresAt > CreatedAt`), and now also the 5-attempt cap: the failure that reaches 5 sets `ExpiresAt = CreatedAt` in the same UPDATE. `MfaReset` no longer takes a `TimeProvider`.
+  - **FamilyId on MFA audit events** (security L-3). The membership is read under the lock, or after the rollback on `contended`. `auth.mfa.challenge.failed` (`login/mfa`, confirm, regenerate, all reasons), `auth.mfa.recovery_codes.regenerated`, and `auth.lockout.started` raised by setup, confirm, `login/mfa`, or regenerate now carry it. No `step` key was added (it needs an allow-list change).
+  - **Nits**: the revoke-all SQL is built from `IdentitySchema.Name` plus the new `IdentitySchema.AuthSessionsTable`. It is a const string, and the values are still parameters. `ToTable` uses the same constant, so the model is unchanged and no migration is needed. The shared test key ring is deleted at process exit.
+- **Why**: S6/S7 code review (approved, findings #1, #2, #3, #5, #6, #7), QA (pass with S6S7-1 and S6S7-2), security (approve with conditions M-A, L-1, L-3, L-4, L-7). ADR-0002 checklist.
+- **Verification**:
+  - Baseline before the changes: `dotnet build` 0 warnings, 0 errors. `dotnet test`: 698 passed, 0 failed, 1 skipped (699).
+  - After: `dotnet build --no-incremental` 0 warnings, 0 errors. `dotnet test`: 734 passed, 0 failed, 0 skipped, in each of 3 consecutive full runs. Testcontainers Postgres.
+  - New tests:
+    - `Host/DataProtectionKeyRingTests` (6):
+      - a fresh `KeysPath` gets `key-*.xml` after one Protect, and `XmlRepository` is a `FileSystemXmlRepository` on that directory;
+      - a restart on the same path unprotects, and another empty path does not;
+      - a missing directory is created at startup;
+      - a path to a file, an uncreatable directory, and a read-only directory (Windows ACL deny / Unix mode) fail startup with path-free messages.
+    - `Unit/SecretRedactionTests` (17 records plus 2 facts).
+    - `Integration/S6S7ReviewFixTests` (9): regenerate after logout-all and on an idle-expired session; leftover recovery rows with MFA off; the verifier guard directly; the 5-attempt kill value; the outstanding-cap kill against a second host with a lagging clock; reset kill values (consumed challenges untouched); `FamilyId` on failure, regenerated, and lockout events.
+    - `MfaGuardTests`: regenerate with the session revoked between the pre-check and the lock (hook).
+  - Changed tests:
+    - QA `Regenerate_and_setup_with_a_logged_out_sessions_access_token_observed` is un-skipped. It now asserts 401 `session_expired`, codes untouched, and the old codes still working; setup in the accepted window answers 409.
+    - QA key-ring probe now asserts fail-fast startup.
+    - `MfaResetTests` asserts that the per-session `auth.session.revoked` ids equal the revoked sessions, with actor `system` and `FamilyId`, and none when nothing was revoked.
+    - The 20-way burst tests (4 in `MfaGuardTests`, 1 in `MfaLoginTests`) use `RowLockTimeout` 10 s; their counted-failure assertions are unchanged.
+  - Mutation checks (each reverted, suite green after):
+    - **Recovery-code guard**:
+      - verifier guard removed: the verifier test fails; the HTTP test still passes because of the login layer;
+      - login-flow check removed: the HTTP test fails (`invalid_mfa_code` instead of `mfa_challenge_expired`);
+      - both removed: the HTTP test fails (200, a session is minted).
+    - **Regenerate under-lock `sid` re-check** removed: the hook test fails (200). Removing only the pre-check is not caught, by design: the under-lock check alone gives the same outcome.
+    - **Kills reverted to `now`**: the 5-attempt and outstanding-cap tests fail. The lagging-host assertion also fails on its own (200 instead of `mfa_challenge_expired`).
+    - **Key-ring validator unregistered**: 4 startup tests fail.
+- **Gates**: code-review / QA / security: pending re-review.
+- **Follow-ups**:
+  - ADR-0002 text (architect, in parallel): setup keeps no live-`sid` check; the `login/mfa` MFA-off dead-challenge rule now applies to both methods; the reset kill filter is clock-free.
+  - Regenerate does not return 403 `mfa_required` when `TwoFactorEnabled` is false under the lock (ADR order). A wrong code is counted instead. Since a reset revokes every session, the new live-`sid` check makes this practically unreachable. It is not changed here.
+  - `Data.step` on MFA events still needs the L2 allow-list change.
+  - The startup writability probe writes and deletes a `.write-probe-*` file in `KeysPath` on every start.
+
+---
+
+### 2026-11-27 — Auth slices S6 + S7: TOTP enrollment, MFA login, recovery codes, manual MFA reset
+- **Area**: backend / security
+- **By**: backend-developer
+- **Change**:
+  - **S6 enrollment** (`Modules/Identity/Mfa/TotpEnrollment.cs`):
+    - `POST /api/auth/mfa/totp/setup` (`Parent`, `auth-mfa`): the password is verified before the lock with a `CredentialSnapshot`, then a 15-minute pending secret is stored; returns `{ secret, otpauthUri, expiresAt }` once.
+    - `POST /api/auth/mfa/totp/confirm` (`Parent`, CSRF, `auth-mfa`) runs in the ADR-0002 order: live `sid`, 409, then the scope (re-check enabled and `sid`), 423, pending missing/expired, verify (replay). Then one scope commit: enable (conditional on `ConcurrencyStamp`/pending), 10 recovery-code hashes, revoke-all `mfa_enrolled` through `ExecuteAsync`, a new MFA session and cookie, counter reset, and audit.
+  - **S7 MFA login** (`Login/ParentMfaLogin.cs`): `POST /api/auth/login/mfa` (anonymous, CSRF, `auth-mfa`).
+    - The `mfaToken` is parsed with `OpaqueToken.TryHash`. The challenge is re-read under the lock.
+    - Failure: challenge `FailedAttempts`, account counter, and audit in one commit. The challenge is dead at 5.
+    - Success: conditional consume, TOTP step or recovery-code `UsedAt`, counter reset, MFA session, and audit in one commit. A presented cookie's session is revoked as `logout`.
+  - **Outstanding-challenge cap**: `ParentLogin` kills the oldest live challenges (sets `ExpiresAt = now`) so at most 3 stay live, in the login scope commit.
+  - **Recovery codes**: `Mfa/RecoveryCodes.cs` (10 × 16 Crockford base32, SHA-256 of the normalized code, I/L/O→1/1/0). `POST /api/auth/mfa/recovery-codes/regenerate` (`ParentMfa`, TOTP code with replay rule) replaces the set in one commit.
+  - **Manual MFA reset** (`Mfa/MfaReset.cs`, a service with no route): under the user row lock, one commit clears the TOTP columns, deletes the codes, kills the challenges, revokes all sessions (`mfa_reset`, actor system), and writes `auth.mfa.reset` (reason = ticket code, validated as a code) and `auth.sessions.revoked_all`.
+  - **Secrets**: `TotpSecretProtector` uses purpose `FamilySafety.Identity.Totp.v1` with a per-user sub-purpose (`userId:N`). Data Protection uses `SetApplicationName("FamilySafety")` and a file key ring at `Auth:DataProtection:KeysPath`, which is required outside Development (startup fails without it). `Auth:Mfa:Issuer` is validated.
+  - **Shared changes**:
+    - `SessionRevocation.RevokeAllSessionsAsync(..., credentialChange: true)` always writes `revoked_all` (also count 0) plus one `auth.session.revoked` per session, using `UPDATE ... RETURNING`.
+    - `SessionIssuer.CreateMfaSession`; non-generic `AccountAttemptScope.ExecuteAsync`.
+    - `auth-mfa` rate limit (10/min).
+    - Problem codes `invalid_mfa_code`, `mfa_challenge_expired`, `mfa_already_enabled`, `mfa_setup_not_started`, `mfa_setup_expired`.
+    - Audit constants with allow-lists; EventIds 1030–1039.
+  - **Guard bug fixed** (found by the S6 tests): `AccountAttemptScope.IsLockTimeout` checked only one inner exception. A 55P03 inside `SaveChanges` arrives as `InvalidOperationException` → `DbUpdateException` → `PostgresException`, so a lock timeout on the final save was a 500 instead of `contended`. It now walks the whole chain.
+- **Why**: ADR-0002 (including the final S6/S7 checklist), ADR-0001 revocation rules and guard contract, auth-slice-plan S6/S7.
+- **Verification**:
+  - `dotnet build --no-incremental`: 0 warnings, 0 errors. `dotnet test`: **661/661 passed** (534 before plus 127 new), Testcontainers Postgres.
+  - New test classes: `TotpEnrollmentTests`, `MfaLoginTests`, `MfaGuardTests`, `RecoveryCodeRegenerationTests`, `MfaResetTests`, `MfaCsrfAndSecrecyTests`, `MfaPrimitivesTests`, `LockTimeoutDetectionTests`, plus enumeration, validator, and startup-guard additions.
+  - Mutation-checked (each makes at least one test fail, then reverted):
+    - pure replay check (unit test);
+    - both replay layers (3 integration tests);
+    - per-user sub-purpose;
+    - no revoke-all on confirm or on reset;
+    - `ExecuteAsync` 55P03 mapping;
+    - `SaveChanges` 55P03 mapping;
+    - one-level `IsLockTimeout`;
+    - challenge re-check under the lock;
+    - outstanding-cap off by one;
+    - no counter reset on `login/mfa`;
+    - no locked check on `login/mfa`;
+    - no live-`sid` check on confirm;
+    - enabled re-check plus conditional enable both removed.
+
+    Removing only one of the last pair is not caught, by design: either layer alone holds.
+- **Gates**: pending (security-privacy-reviewer and QA for S4–S7, per the slice plan).
+- **Follow-ups**:
+  - Failure events: confirm and regenerate code failures are audited as `auth.mfa.challenge.failed` (actor parent, with `SessionId`), because the ADR has no separate event for them.
+  - Per-session `auth.session.revoked` is written only on credential/MFA triggers. Logout-all keeps the S5 behaviour (aggregate only).
+  - An undecryptable stored secret (lost key ring) counts as a wrong TOTP code (fail closed, error log 1037). Recovery codes still work.
+  - DP key-at-rest protection remains a pre-production gate.
+
+---
+
 ### 2026-11-27 — S5 review fixes (QA D1, security M-1..M-3, L-b, L-d, L-e, L-f, code review #1..#7)
 - **Area**: backend / security
 - **By**: backend-developer
@@ -136,6 +235,12 @@ An automatic, file-level audit trail (time, tool, file, agent — no contents) i
 - **Verification**: Design only; no code changed.
 - **Gates**: security re-review of the updated ADR text recommended before S4.
 - **Follow-ups**: ADR-0001 needs the new 413 `payload_too_large` code; S6 and S7 must ship together; lockout during refresh returns 423 but keeps the session (trade-off recorded).
+
+### 2026-11-27 — ADR notes for S5 details and S6/S7 checklist (docs only)
+- **Area**: docs / security
+- **By**: solution-architect
+- **Change**: ADR-0001/0002 and auth-slice-plan now state as normative: race loser always superseded; logout-all in the auth-refresh bucket and silent when nothing revoked (credential-change triggers always write revoked_all); `AccountAttemptScope.ExecuteAsync` maps 55P03 to contended for all in-scope DB work incl. SessionRevocation; narrowed logout (L-d); login/register revoke the presented cookie's session (reason `logout`); `OpaqueToken.TryHash` is the only parser for presented tokens incl. the S7 mfaToken. ADR-0002 gains the S6/S7 implementation checklist (endpoints, check order, error codes, audit events, required tests).
+- **Verification**: Design only.
 
 ### 2026-11-27 — Auth ADRs reconciled with S5 + S4 follow-ups (docs only)
 - **Area**: docs / security

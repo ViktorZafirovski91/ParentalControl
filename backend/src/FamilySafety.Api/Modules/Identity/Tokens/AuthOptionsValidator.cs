@@ -61,7 +61,38 @@ public sealed class AuthOptionsValidator(IHostEnvironment environment) : IValida
         }
 
         failures.AddRange(CorsOriginRules.Validate(options.Cors?.AllowedOrigins, environment.IsDevelopment()));
+        ValidateMfa(options.Mfa ?? new MfaOptions(), options.DataProtection ?? new DataProtectionKeyOptions(), failures);
 
         return failures.Count == 0 ? ValidateOptionsResult.Success : ValidateOptionsResult.Fail(failures);
+    }
+
+    public const string KeysPathMissingMessage =
+        "Auth:DataProtection:KeysPath must be set outside Development: without a persisted key ring every stored TOTP secret becomes undecryptable after a restart.";
+
+    public const string KeysPathNotAbsoluteMessage = "Auth:DataProtection:KeysPath must be an absolute directory path.";
+
+    public const string IssuerInvalidMessage =
+        "Auth:Mfa:Issuer must be 1 to 64 characters and must not contain ':' (it is part of the otpauth label).";
+
+    private void ValidateMfa(MfaOptions mfa, DataProtectionKeyOptions dataProtection, List<string> failures)
+    {
+        if (string.IsNullOrWhiteSpace(mfa.Issuer) || mfa.Issuer.Length > MfaOptions.IssuerMaxLength || mfa.Issuer.Contains(':', StringComparison.Ordinal))
+        {
+            failures.Add(IssuerInvalidMessage);
+        }
+
+        // ADR-0002: the default key ring is ephemeral in Linux containers, so only Development may rely on it
+        // (Testing included: the test factory configures a key directory). The path is never echoed.
+        if (string.IsNullOrWhiteSpace(dataProtection.KeysPath))
+        {
+            if (!environment.IsDevelopment())
+            {
+                failures.Add(KeysPathMissingMessage);
+            }
+        }
+        else if (!Path.IsPathFullyQualified(dataProtection.KeysPath))
+        {
+            failures.Add(KeysPathNotAbsoluteMessage);
+        }
     }
 }
