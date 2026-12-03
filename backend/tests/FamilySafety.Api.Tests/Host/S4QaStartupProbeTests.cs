@@ -25,6 +25,7 @@ public class S4QaStartupProbeTests
         ["Auth:Jwt:SigningKeys:0:Secret"] = secret ?? Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(48)),
         ["Auth:Jwt:SigningKeys:0:Active"] = "true",
         ["Network:ForwardedHeaders:Mode"] = "Direct",
+        ["AllowedHosts"] = "api.familysafety.test",
     };
 
     private static string Failure(string environment, Dictionary<string, string?> config)

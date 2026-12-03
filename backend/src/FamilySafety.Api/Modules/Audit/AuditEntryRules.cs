@@ -47,10 +47,12 @@ internal static partial class AuditEntryRules
         }
     }
 
-    [GeneratedRegex("^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$", RegexOptions.CultureInvariant)]
+    // \A…\z, never ^…$: '$' also matches before a final '\n' (ADR-0005 R6).
+    [GeneratedRegex(@"\A[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\z", RegexOptions.CultureInvariant)]
     private static partial Regex EventTypePattern();
 
     // Code-like values only (e.g. "bad_password"). Rejects '@', spaces and similar, which keeps emails and free text out.
-    [GeneratedRegex("^[A-Za-z0-9_.\\-]*$", RegexOptions.CultureInvariant)]
+    // Per-event value rules (AuditSchemaRegistry) apply on top of this.
+    [GeneratedRegex(@"\A[A-Za-z0-9_.\-]*\z", RegexOptions.CultureInvariant)]
     private static partial Regex SafeStringPattern();
 }

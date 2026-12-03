@@ -47,7 +47,7 @@ public sealed class RecoveryCodeRegeneration(
     TimeProvider timeProvider,
     ILogger<RecoveryCodeRegeneration> logger)
 {
-    private const string Step = "recovery_codes_regenerate";
+    private const string Step = AuthSteps.Regenerate;
     private const int MaxRounds = 2;
 
     public async Task<RegenerateOutcome> RegenerateAsync(Guid userId, Guid sessionId, string code, CancellationToken cancellationToken)
@@ -83,7 +83,7 @@ public sealed class RecoveryCodeRegeneration(
             db.ChangeTracker.Clear();
             var familyId = await MfaAudit.FamilyIdOfAsync(db, userId, CancellationToken.None);
             await auditLog.RecordAndSaveAsync(
-                MfaAudit.ChallengeFailed(userId, AuthAuditEvents.MfaFailedReasons.Contended, AuditActorType.Parent, sessionId, familyId, method: AuthAuditEvents.MfaMethods.Totp),
+                MfaAudit.ChallengeFailed(userId, Step, AuthAuditEvents.MfaFailedReasons.Contended, AuditActorType.Parent, familyId, sessionId, method: AuthAuditEvents.MfaMethods.Totp),
                 CancellationToken.None);
             IdentityLog.MfaStepFailed(logger, Step, AuthAuditEvents.MfaFailedReasons.Contended);
             return new RegenerateOutcome.InvalidCode();
@@ -106,7 +106,7 @@ public sealed class RecoveryCodeRegeneration(
         var familyId = await attempt.ExecuteAsync(() => MfaAudit.FamilyIdOfAsync(db, user.Id, none));
         if (attempt.IsLockedOut)
         {
-            auditLog.Record(MfaAudit.ChallengeFailed(user.Id, AuthAuditEvents.MfaFailedReasons.Locked, AuditActorType.Parent, sessionId, familyId, method: AuthAuditEvents.MfaMethods.Totp));
+            auditLog.Record(MfaAudit.ChallengeFailed(user.Id, Step, AuthAuditEvents.MfaFailedReasons.Locked, AuditActorType.Parent, familyId, sessionId, method: AuthAuditEvents.MfaMethods.Totp));
             await attempt.CommitAsync(none);
             IdentityLog.MfaStepFailed(logger, Step, AuthAuditEvents.MfaFailedReasons.Locked);
             return new RegenerateOutcome.Locked(attempt.RetryAfterSeconds);
@@ -124,10 +124,10 @@ public sealed class RecoveryCodeRegeneration(
         if (!await verifier.VerifyActiveTotpAsync(attempt, code, now))
         {
             var failure = await attempt.RecordFailureAsync(none);
-            auditLog.Record(MfaAudit.ChallengeFailed(user.Id, AuthAuditEvents.MfaFailedReasons.BadCode, AuditActorType.Parent, sessionId, familyId, method: AuthAuditEvents.MfaMethods.Totp));
+            auditLog.Record(MfaAudit.ChallengeFailed(user.Id, Step, AuthAuditEvents.MfaFailedReasons.BadCode, AuditActorType.Parent, familyId, sessionId, method: AuthAuditEvents.MfaMethods.Totp));
             if (failure.LockoutStarted)
             {
-                auditLog.Record(MfaAudit.LockoutStarted(user.Id, failure.RetryAfterSeconds, AuditActorType.Parent, sessionId, familyId));
+                auditLog.Record(MfaAudit.LockoutStarted(user.Id, Step, failure.RetryAfterSeconds, AuditActorType.Parent, familyId, sessionId));
                 await attempt.CommitAsync(none);
                 IdentityLog.LockoutStarted(logger, user.Id);
                 return new RegenerateOutcome.Locked(failure.RetryAfterSeconds);
@@ -146,6 +146,7 @@ public sealed class RecoveryCodeRegeneration(
             ActorUserId = user.Id,
             FamilyId = familyId,
             SessionId = sessionId,
+            Data = new Dictionary<string, object?> { [AuditDataKeys.Step] = Step },
         });
         await attempt.CommitAsync(none);
         IdentityLog.RecoveryCodesRegenerated(logger, user.Id);

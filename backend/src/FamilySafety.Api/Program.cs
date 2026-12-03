@@ -1,3 +1,4 @@
+using FamilySafety.Api.Infrastructure.Hosting;
 using FamilySafety.Api.Infrastructure.Http;
 using FamilySafety.Api.Infrastructure.Network;
 using FamilySafety.Api.Infrastructure.Options;
@@ -13,10 +14,14 @@ var builder = WebApplication.CreateBuilder(args);
 // All "now" values come from here so tests can substitute FakeTimeProvider (ADR-0003/0004).
 builder.Services.AddSingleton(TimeProvider.System);
 
+// G-testing-env (ADR-0005): the Testing environment is honoured only inside the test factory.
+builder.Services.AddEnvironmentGuard();
+
 builder.Services.AddControllers();
 builder.Services.AddApiProblemDetails();
 builder.Services.AddApiRateLimiting();
 builder.Services.AddForwardedHeadersSettings();
+builder.Services.AddTransportSecurity();
 
 builder.Services.AddValidatedOptions<DatabaseOptions, DatabaseOptionsValidator>(DatabaseOptions.SectionPath);
 
@@ -36,6 +41,8 @@ app.UseNoStoreFor(AuthEndpoints.RoutePrefix);
 app.UseNoStoreFor(MeEndpoints.Route);
 app.UseExceptionHandler();
 app.UseStatusCodePages();
+// L4 (ADR-0005): HSTS outside Development/Testing; AllowedHosts filtering is added by the framework ahead of everything.
+app.UseConfiguredHsts();
 app.UseHttpsRedirection();
 app.UseRouting();
 app.UseCors();

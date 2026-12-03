@@ -42,7 +42,7 @@ public sealed class ParentMfaLogin(
     TimeProvider timeProvider,
     ILogger<ParentMfaLogin> logger)
 {
-    private const string Step = "login_mfa";
+    private const string Step = AuthSteps.LoginMfa;
 
     /// <summary>Lock rounds when the credential changes between the read and the lock (as in password login).</summary>
     private const int MaxRounds = 2;
@@ -90,7 +90,7 @@ public sealed class ParentMfaLogin(
             var remaining = MfaChallenges.AttemptsRemaining(challenge.FailedAttempts);
             var familyId = await MfaAudit.FamilyIdOfAsync(db, user.Id, CancellationToken.None);
             await auditLog.RecordAndSaveAsync(
-                MfaAudit.ChallengeFailed(user.Id, AuthAuditEvents.MfaFailedReasons.Contended, AuditActorType.Anonymous, familyId: familyId, attemptsRemaining: remaining, method: method),
+                MfaAudit.ChallengeFailed(user.Id, Step, AuthAuditEvents.MfaFailedReasons.Contended, AuditActorType.Anonymous, familyId, attemptsRemaining: remaining, method: method),
                 CancellationToken.None);
             IdentityLog.MfaStepFailed(logger, Step, AuthAuditEvents.MfaFailedReasons.Contended);
             return new MfaLoginOutcome.InvalidCode(remaining);
@@ -115,7 +115,7 @@ public sealed class ParentMfaLogin(
         var familyId = await attempt.ExecuteAsync(() => MfaAudit.FamilyIdOfAsync(db, user.Id, none));
         if (attempt.IsLockedOut)
         {
-            auditLog.Record(MfaAudit.ChallengeFailed(user.Id, AuthAuditEvents.MfaFailedReasons.Locked, AuditActorType.Anonymous, familyId: familyId, method: method));
+            auditLog.Record(MfaAudit.ChallengeFailed(user.Id, Step, AuthAuditEvents.MfaFailedReasons.Locked, AuditActorType.Anonymous, familyId, method: method));
             await attempt.CommitAsync(none);
             IdentityLog.MfaStepFailed(logger, Step, AuthAuditEvents.MfaFailedReasons.Locked);
             return new MfaLoginOutcome.Locked(attempt.RetryAfterSeconds);
@@ -160,7 +160,7 @@ public sealed class ParentMfaLogin(
             ActorUserId = user.Id,
             FamilyId = membership.FamilyId,
             SessionId = issued.Session.Id,
-            Data = new Dictionary<string, object?> { [AuditDataKeys.Method] = method },
+            Data = new Dictionary<string, object?> { [AuditDataKeys.Step] = Step, [AuditDataKeys.Method] = method },
         });
         if (recoveryCode is not null)
         {
@@ -171,6 +171,7 @@ public sealed class ParentMfaLogin(
                 ActorUserId = user.Id,
                 FamilyId = membership.FamilyId,
                 SessionId = issued.Session.Id,
+                Data = new Dictionary<string, object?> { [AuditDataKeys.Step] = Step },
             });
         }
 
@@ -198,10 +199,10 @@ public sealed class ParentMfaLogin(
             : AuthAuditEvents.MfaFailedReasons.BadRecoveryCode;
 
         var failure = await attempt.RecordFailureAsync(none);
-        auditLog.Record(MfaAudit.ChallengeFailed(user.Id, reason, AuditActorType.Anonymous, familyId: familyId, attemptsRemaining: remaining, method: method));
+        auditLog.Record(MfaAudit.ChallengeFailed(user.Id, Step, reason, AuditActorType.Anonymous, familyId, attemptsRemaining: remaining, method: method));
         if (failure.LockoutStarted)
         {
-            auditLog.Record(MfaAudit.LockoutStarted(user.Id, failure.RetryAfterSeconds, AuditActorType.Anonymous, familyId: familyId));
+            auditLog.Record(MfaAudit.LockoutStarted(user.Id, Step, failure.RetryAfterSeconds, AuditActorType.Anonymous, familyId));
             await attempt.CommitAsync(none);
             IdentityLog.LockoutStarted(logger, user.Id);
             return new MfaLoginOutcome.Locked(failure.RetryAfterSeconds);

@@ -53,4 +53,11 @@ public static class SessionRevokedReasons
     public const string MfaStateChanged = "mfa_state_changed";
     public const string SessionCap = "session_cap";
     public const string Admin = "admin";
+
+    /// <summary>Every reason; the audit schema of the revocation events accepts exactly these (ADR-0005 decision 4).</summary>
+    public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Logout, LogoutAll, ReuseDetected, MfaEnrolled, MfaReset, PasswordChanged, PasswordReset, MembershipChanged,
+        UserInvalid, MfaStateChanged, SessionCap, Admin,
+    };
 }

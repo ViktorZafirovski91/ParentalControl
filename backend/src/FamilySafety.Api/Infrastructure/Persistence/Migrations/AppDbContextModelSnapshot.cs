@@ -87,7 +87,7 @@ namespace FamilySafety.Api.Infrastructure.Persistence.Migrations
 
                     b.ToTable("audit_events", "audit", t =>
                         {
-                            t.HasCheckConstraint("ck_audit_events_actor_type", "\"ActorType\" IN ('parent', 'anonymous', 'system')");
+                            t.HasCheckConstraint("ck_audit_events_actor_type", "\"ActorType\" IN ('parent', 'anonymous', 'system', 'operator')");
 
                             t.HasCheckConstraint("ck_audit_events_outcome", "\"Outcome\" IN ('success', 'failure')");
 

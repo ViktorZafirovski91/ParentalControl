@@ -37,8 +37,10 @@ public class SecretRedactionTests
 
     private static readonly IReadOnlyList<string> RecoveryCodeList = [RecoveryCode, RecoveryCode.Replace("-", "", StringComparison.Ordinal)];
 
+    private static readonly Guid UserId = Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e");
+
     private static IssuedSession Issued() => new(
-        new AuthSession { Id = Guid.NewGuid() },
+        new AuthSession { Id = Guid.NewGuid(), UserId = UserId },
         RefreshToken,
         new IssuedAccessToken(Token, At.AddMinutes(10), TimeSpan.FromMinutes(10)),
         At);
@@ -80,6 +82,19 @@ public class SecretRedactionTests
         Assert.Contains(record.GetType().Name, text, StringComparison.Ordinal);
         Assert.Contains("[redacted]", text, StringComparison.Ordinal);
         Assert.False(string.IsNullOrEmpty(name));
+    }
+
+    [Fact]
+    public void Authenticated_records_print_the_user_id_and_still_redact_tokens()
+    {
+        var auth = AuthenticatedResponse.From(Issued(), mfaEnrollmentRequired: false).ToString();
+        var enrolled = TotpEnrolledResponse.From(Issued(), RecoveryCodeList).ToString();
+
+        Assert.Contains($"UserId = {UserId}", auth, StringComparison.Ordinal);
+        Assert.Contains($"UserId = {UserId}", enrolled, StringComparison.Ordinal);
+        Assert.Contains("AccessToken = [redacted]", auth, StringComparison.Ordinal);
+        Assert.Contains("AccessToken = [redacted]", enrolled, StringComparison.Ordinal);
+        Assert.Contains("RecoveryCodes = [redacted]", enrolled, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -2,6 +2,7 @@ using System.Threading.RateLimiting;
 using FamilySafety.Api.Infrastructure.Http;
 using FamilySafety.Api.Infrastructure.Options;
 using FamilySafety.Api.Infrastructure.Persistence;
+using FamilySafety.Api.Modules.Audit;
 using FamilySafety.Api.Modules.Identity.Authorization;
 using FamilySafety.Api.Modules.Identity.Domain;
 using FamilySafety.Api.Modules.Identity.Endpoints;
@@ -31,10 +32,24 @@ public static class IdentityModule
     /// <summary>Preflight responses may be cached this long (ADR-0001 M4).</summary>
     public static readonly TimeSpan CorsPreflightMaxAge = TimeSpan.FromMinutes(10);
 
+    public static readonly string LockoutDurationMessage =
+        $"Identity lockout duration must be positive and at most the audit retryAfterSeconds cap ({IdentityAuditSchemas.MaxRetryAfterSeconds} s).";
+
+    /// <summary>Startup rule: 0 &lt; lockout duration &lt;= <see cref="IdentityAuditSchemas.MaxRetryAfterSeconds"/>.</summary>
+    public static bool LockoutFitsAuditSchema(IdentityOptions options) =>
+        options.Lockout.DefaultLockoutTimeSpan > TimeSpan.Zero
+        && options.Lockout.DefaultLockoutTimeSpan <= TimeSpan.FromSeconds(IdentityAuditSchemas.MaxRetryAfterSeconds);
+
     public static IServiceCollection AddIdentityModule(this IServiceCollection services)
     {
         services.AddValidatedOptions<AuthRateLimitOptions, AuthRateLimitOptionsValidator>(AuthRateLimitOptions.SectionPath);
         services.AddValidatedOptions<AuthOptions, AuthOptionsValidator>(AuthOptions.SectionPath);
+        services.AddValidatedOptions<SupportOptions, SupportOptionsValidator>(SupportOptions.SectionPath);
+
+        // Second SupportOptions validator (same ValidateOnStart): no operator ids outside Development/Testing until the
+        // operator-authenticated invocation path exists (ADR-0005 decision 4 R7, S8b gate L-2).
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<SupportOptions>, SupportEnvironmentGuard>());
+        services.AddAuditSchemas(IdentityAuditSchemas.All);
 
         // Second AuthOptions validator (same ValidateOnStart): the key-ring directory must exist or be creatable and
         // be writable. Kept apart from AuthOptionsValidator because it touches the file system.
@@ -45,6 +60,12 @@ public static class IdentityModule
         services.AddIdentityCore<ParentUser>(ConfigureIdentity)
             .AddEntityFrameworkStores<AppDbContext>()
             .AddPasswordValidator<PasswordPolicyValidator>();
+
+        // The lockout duration bounds retryAfterSeconds of auth.lockout.started. Keep it within the audit rule, or a
+        // lockout would make the audit write throw and roll the counter back (ADR-0005 decision 4, S8b gate L-1).
+        services.AddOptions<IdentityOptions>()
+            .Validate(LockoutFitsAuditSchema, LockoutDurationMessage)
+            .ValidateOnStart();
 
         services.AddSingleton<SigningKeyRing>();
         services.AddSingleton<AccessTokenIssuer>();

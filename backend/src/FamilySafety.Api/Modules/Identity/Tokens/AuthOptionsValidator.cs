@@ -1,3 +1,4 @@
+using FamilySafety.Api.Infrastructure.Hosting;
 using Microsoft.Extensions.Options;
 
 namespace FamilySafety.Api.Modules.Identity.Tokens;
@@ -5,8 +6,6 @@ namespace FamilySafety.Api.Modules.Identity.Tokens;
 /// <summary>Startup validation of <see cref="AuthOptions"/>. Messages never contain secret values.</summary>
 public sealed class AuthOptionsValidator(IHostEnvironment environment) : IValidateOptions<AuthOptions>
 {
-    public const string TestingEnvironment = "Testing";
-
     public static readonly TimeSpan MaxAccessTokenLifetime = TimeSpan.FromHours(1);
 
     public static readonly TimeSpan MaxRotationGracePeriod = TimeSpan.FromSeconds(60);
@@ -33,7 +32,7 @@ public sealed class AuthOptionsValidator(IHostEnvironment environment) : IValida
         }
 
         // Development uses its own key from user-secrets; committed test keys are for the test hosts only.
-        var allowTestKeys = environment.IsEnvironment(TestingEnvironment);
+        var allowTestKeys = environment.IsEnvironment(HostEnvironments.Testing);
         failures.AddRange(SigningKeyRules.Validate(jwt.SigningKeys, allowTestKeys));
 
         if (session.IdleTimeout <= TimeSpan.Zero || session.AbsoluteLifetime <= TimeSpan.Zero

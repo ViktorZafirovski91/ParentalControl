@@ -1,0 +1,133 @@
+<section class="card" aria-labelledby="enroll-heading">
+  <p class="muted step-indicator">
+    Step {{ step() === 'password' ? 1 : step() === 'scan' ? 2 : 3 }} of 3 · Two-step verification
+  </p>
+
+  @if (error(); as message) {
+    <div #alertRef class="alert alert-error" role="alert" tabindex="-1" data-testid="form-error">{{ message }}</div>
+  }
+  @if (info(); as message) {
+    <p class="alert alert-info" role="status" data-testid="form-info">{{ message }}</p>
+  }
+
+  @switch (step()) {
+    @case ('password') {
+      <h1 #stepHeading id="enroll-heading" tabindex="-1">Set up two-step verification</h1>
+      <p>
+        Every parent account needs two-step verification before it can be used, because it gives access to your
+        family's information. You will need an authenticator app on your phone, such as Google Authenticator,
+        Microsoft Authenticator or a password manager with one-time codes.
+      </p>
+      <p>To start, confirm your password.</p>
+
+      <form #formRef [formGroup]="passwordForm" (ngSubmit)="startSetup()" novalidate>
+        @if (accountEmail(); as email) {
+          <!-- For password managers only: pairs the password below with this account. Not focusable, not editable. -->
+          <input
+            type="email"
+            name="username"
+            autocomplete="username"
+            [value]="email"
+            readonly
+            hidden
+            tabindex="-1"
+            aria-hidden="true"
+            data-testid="username-hint"
+          />
+        }
+        <div class="field">
+          <label for="enroll-password">Password</label>
+          <input
+            id="enroll-password"
+            type="password"
+            formControlName="currentPassword"
+            autocomplete="current-password"
+            [attr.aria-invalid]="passwordError() ? 'true' : null"
+            [attr.aria-describedby]="passwordError() ? 'enroll-password-error' : null"
+          />
+          @if (passwordError(); as message) {
+            <p id="enroll-password-error" class="field-error">{{ message }}</p>
+          }
+        </div>
+        <div class="actions">
+          <button type="submit" class="button" [disabled]="submitting()">
+            {{ submitting() ? 'Checking…' : 'Continue' }}
+          </button>
+        </div>
+      </form>
+    }
+
+    @case ('scan') {
+      <h1 #stepHeading id="enroll-heading" tabindex="-1">Add this account to your authenticator app</h1>
+      @if (setup(); as s) {
+        <p>Open your authenticator app, choose to add an account, and scan this code.</p>
+        <div class="qr-wrap">
+          <fs-qr-code [value]="s.otpauthUri" label="QR code for your authenticator app" />
+        </div>
+
+        <h2 class="small-heading">Cannot scan? Enter this key instead</h2>
+        <p class="muted">Choose "enter a setup key" in the app, use time-based codes, and type:</p>
+        <p class="secret" data-testid="totp-secret"><code>{{ groupedSecret() }}</code></p>
+        <p class="muted">
+          This setup is valid until {{ s.expiresAt | date: 'shortTime' }}. Do not share this code or key with anyone.
+        </p>
+
+        <form #formRef [formGroup]="codeForm" (ngSubmit)="confirm()" novalidate>
+          <div class="field">
+            <label for="enroll-code">6-digit code from the app</label>
+            <input
+              id="enroll-code"
+              type="text"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              maxlength="7"
+              formControlName="code"
+              [attr.aria-invalid]="codeError() ? 'true' : null"
+              [attr.aria-describedby]="codeError() ? 'enroll-code-error' : null"
+            />
+            @if (codeError(); as message) {
+              <p id="enroll-code-error" class="field-error">{{ message }}</p>
+            }
+          </div>
+          <div class="actions">
+            <button type="submit" class="button" [disabled]="submitting()">
+              {{ submitting() ? 'Verifying…' : 'Verify and turn on' }}
+            </button>
+            <button type="button" class="button button-secondary" (click)="restart()" [disabled]="submitting()">
+              Start again
+            </button>
+          </div>
+        </form>
+      }
+    }
+
+    @case ('codes') {
+      <h1 #stepHeading id="enroll-heading" tabindex="-1">Save your recovery codes</h1>
+      <p class="alert alert-info">
+        Two-step verification is now on. If you lose your phone, each of these codes lets you sign in once.
+        <strong>They are shown only this one time</strong> and cannot be displayed again.
+      </p>
+
+      <ol class="codes" aria-label="Recovery codes" data-testid="recovery-codes">
+        @for (code of recoveryCodes() ?? []; track $index) {
+          <li><code>{{ code }}</code></li>
+        }
+      </ol>
+
+      <div class="actions">
+        <button type="button" class="button button-secondary" (click)="copyCodes()">Copy codes</button>
+        <button type="button" class="button button-secondary" (click)="downloadCodes()">Download as a text file</button>
+      </div>
+      <p class="muted" role="status" aria-live="polite">{{ copyStatus() }}</p>
+
+      <div class="checkbox">
+        <input id="enroll-ack" type="checkbox" [checked]="acknowledged()" (change)="toggleAcknowledged($event)" />
+        <label for="enroll-ack">I have saved these recovery codes somewhere safe.</label>
+      </div>
+
+      <div class="actions">
+        <button type="button" class="button" [disabled]="!acknowledged()" (click)="finish()">Continue</button>
+      </div>
+    }
+  }
+</section>

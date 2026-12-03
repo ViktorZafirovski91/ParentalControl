@@ -1,0 +1,39 @@
+<a class="skip-link" href="#main">Skip to main content</a>
+<header class="app-header">
+  <span class="brand">Family Safety</span>
+  @if (session.isAuthenticated()) {
+    <button type="button" class="button button-secondary" (click)="signOut()">Sign out</button>
+  }
+</header>
+<main id="main" class="app-main" tabindex="-1">
+  @if (problem.current(); as current) {
+    <div #problemRef class="alert alert-warning" role="status" tabindex="-1" data-testid="connection-problem">
+      @if (current.kind === 'restore') {
+        <p>
+          <strong>We cannot reach the Family Safety server right now.</strong>
+          Because of that we could not check whether you are still signed in. Check your connection, then try again.
+        </p>
+      } @else {
+        <p>
+          <strong>This page could not be loaded.</strong>
+          The server could not be reached or is busy. You are still signed in. Check your connection, then try
+          again.
+        </p>
+      }
+      @if (current.stillUnreachable) {
+        <p data-testid="still-unreachable">We tried again and still could not reach the server.</p>
+      }
+      <div class="actions">
+        <button type="button" class="button" [disabled]="retrying() || session.detachedOpen()" (click)="retry()">
+          {{ retrying() ? 'Trying again…' : 'Try again' }}
+        </button>
+      </div>
+      @if (session.detachedOpen()) {
+        <p class="muted" role="status" data-testid="finishing-previous">Finishing the previous request…</p>
+      }
+    </div>
+  }
+  @if (problem.current()?.kind !== 'restore') {
+    <router-outlet />
+  }
+</main>

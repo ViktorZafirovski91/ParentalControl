@@ -9,7 +9,12 @@ namespace FamilySafety.Api.Modules.Audit.Domain;
 /// </summary>
 internal sealed class AuditEvent
 {
-    public const int CurrentSchemaVersion = 1;
+    /// <summary>
+    /// 2 since S8b (ADR-0005 decision 4): every event is checked against its registered schema, and MFA events,
+    /// <c>auth.lockout.started</c> and <c>auth.login.failed</c> carry <c>step</c>. Version 1 rows have no
+    /// <c>step</c>; readers treat it as "step unknown".
+    /// </summary>
+    public const int CurrentSchemaVersion = 2;
     public const int UserAgentMaxLength = 256;
 
     public Guid Id { get; init; }
@@ -24,7 +29,7 @@ internal sealed class AuditEvent
     /// <summary><c>success</c> | <c>failure</c>.</summary>
     public string Outcome { get; init; } = string.Empty;
 
-    /// <summary><c>parent</c> | <c>anonymous</c> | <c>system</c>.</summary>
+    /// <summary><c>parent</c> | <c>anonymous</c> | <c>system</c> | <c>operator</c>.</summary>
     public string ActorType { get; init; } = string.Empty;
 
     public Guid? ActorUserId { get; init; }

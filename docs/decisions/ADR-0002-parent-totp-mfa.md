@@ -89,6 +89,7 @@ The refresh-time H2 check compares MFA state as a single true/false (`TwoFactorE
    6. Verify the code against the pending secret (replay rule). Wrong code: `RecordFailureAsync`, 401 `invalid_mfa_code` (or 423 if this failure started a lockout).
    7. In the scope's single commit: move pending to active, set `TwoFactorEnabled = true`, `TotpEnabledAt`, `TotpLastUsedStep`, generate recovery codes, **revoke all sessions including the current one** (`mfa_enrolled`, `SessionRevocation` via `ExecuteAsync`), create the new MFA session and its refresh token, `ResetFailuresAsync`, and write audit `auth.mfa.totp.enrolled` and `auth.sessions.revoked_all`. The row lock serializes parallel confirms; the Identity `ConcurrencyStamp` check stays as a backstop (loser 409 `mfa_already_enabled`).
    Return `AuthenticatedResponse` (`amr=["pwd","mfa"]`, `mfaEnrollmentRequired: false`) plus `recoveryCodes` (shown once) and set the new session cookie.
+   Revision (S-UID, ADR-0008 section 8): the response also carries `userId` (the account id, the same value as before enrollment); so does the `AuthenticatedResponse` of `login/mfa`. `MfaRequiredResponse` does not.
 - A failed confirm counts as an access failure (lockout counter) and is rate limited.
 
 ### Login with MFA

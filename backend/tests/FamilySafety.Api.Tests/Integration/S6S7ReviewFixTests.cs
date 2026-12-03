@@ -174,17 +174,14 @@ public class S6S7ReviewFixTests(PostgresFixture postgres)
     [Fact]
     public async Task Reset_kills_every_unconsumed_challenge_with_expires_at_equal_to_created_at_and_leaves_consumed_ones()
     {
-        await using var host = MfaTestHost.Create(postgres);
+        await using var host = MfaTestHost.Create(postgres, MfaTestHost.WithTestOperator());
         var parent = await host.EnrollAsync();
         Assert.Equal(HttpStatusCode.OK, (await host.LoginMfaAsync(await host.ChallengeAsync(parent), host.CurrentCode(parent.Secret))).StatusCode);
         var consumedBefore = Assert.Single(await host.ChallengesAsync(parent.UserId));
         await host.ChallengeAsync(parent);
         await host.ChallengeAsync(parent);
 
-        await using (var scope = host.Factory.Services.CreateAsyncScope())
-        {
-            Assert.Equal(MfaResetResult.Reset, await scope.ServiceProvider.GetRequiredService<MfaReset>().ResetAsync(parent.UserId, "SUP-2026-0101", CancellationToken.None));
-        }
+        Assert.Equal(MfaResetResult.Reset, await host.ResetMfaAsync(parent.UserId, "SUP-20260101"));
 
         var challenges = await host.ChallengesAsync(parent.UserId);
         var consumed = Assert.Single(challenges, c => c.ConsumedAt is not null);

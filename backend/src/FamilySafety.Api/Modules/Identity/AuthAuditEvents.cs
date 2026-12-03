@@ -60,9 +60,15 @@ public static class AuthAuditEvents
         public const string Locked = "locked";
         public const string Contended = "contended";
 
+        /// <summary>
+        /// The stored TOTP secret could not be decrypted: not counted, 503 <c>mfa_unavailable</c> (ADR-0005 decision 5).
+        /// Part of the vocabulary since S8b; emitted from S8e on.
+        /// </summary>
+        public const string SecretUnavailable = "secret_unavailable";
+
         public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
         {
-            BadCode, BadRecoveryCode, Locked, Contended,
+            BadCode, BadRecoveryCode, Locked, Contended, SecretUnavailable,
         };
     }
 
@@ -71,5 +77,13 @@ public static class AuthAuditEvents
     {
         public const string Totp = "totp";
         public const string RecoveryCode = "recovery_code";
+
+        public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal) { Totp, RecoveryCode };
+    }
+
+    /// <summary><c>method</c> values on <c>auth.login.succeeded</c>.</summary>
+    public static class LoginMethods
+    {
+        public const string Password = "pwd";
     }
 }

@@ -157,7 +157,7 @@ public sealed class ParentLogin(
             {
                 // FamilyId from the membership, read under the lock (security N-3); same entry shape as the MFA steps.
                 var familyId = await attempt.ExecuteAsync(() => MfaAudit.FamilyIdOfAsync(db, user.Id, none));
-                auditLog.Record(MfaAudit.LockoutStarted(user.Id, failure.RetryAfterSeconds, AuditActorType.Anonymous, familyId: familyId));
+                auditLog.Record(MfaAudit.LockoutStarted(user.Id, AuthSteps.Login, failure.RetryAfterSeconds, AuditActorType.Anonymous, familyId));
                 await attempt.CommitAsync(none);
                 IdentityLog.LockoutStarted(logger, user.Id);
                 return new LoginOutcome.Locked(failure.RetryAfterSeconds);
@@ -207,7 +207,7 @@ public sealed class ParentLogin(
             ActorUserId = user.Id,
             FamilyId = membership.FamilyId,
             SessionId = issued.Session.Id,
-            Data = new Dictionary<string, object?> { [AuditDataKeys.Method] = "pwd" },
+            Data = new Dictionary<string, object?> { [AuditDataKeys.Method] = AuthAuditEvents.LoginMethods.Password },
         });
         await attempt.CommitAsync(none);
 
@@ -242,11 +242,15 @@ public sealed class ParentLogin(
         IdentityLog.LoginFailed(logger, reason);
     }
 
+    /// <summary>
+    /// Account-scoped (ADR-0004 note N-3): <c>ActorUserId</c> only, no <c>FamilyId</c> (the family is resolved at query
+    /// time through the membership); <c>unknown_account</c> has no user at all.
+    /// </summary>
     private static AuditEntry LoginFailedEntry(Guid? userId, string reason) =>
         new(AuthAuditEvents.LoginFailed, AuditOutcome.Failure)
         {
             ActorType = AuditActorType.Anonymous,
             ActorUserId = userId,
-            Data = new Dictionary<string, object?> { [AuditDataKeys.Reason] = reason },
+            Data = new Dictionary<string, object?> { [AuditDataKeys.Reason] = reason, [AuditDataKeys.Step] = AuthSteps.Login },
         };
 }

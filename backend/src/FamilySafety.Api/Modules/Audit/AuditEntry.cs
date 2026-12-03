@@ -17,6 +17,12 @@ public enum AuditActorType
     Parent,
     Anonymous,
     System,
+
+    /// <summary>
+    /// A support operator acting on the subject account (for example a manual MFA reset). The operator is named
+    /// only by an opaque, allow-listed <c>operatorId</c> in <see cref="AuditEntry.Data"/> (ADR-0005 decision 4).
+    /// </summary>
+    Operator,
 }
 
 /// <summary>
@@ -52,8 +58,14 @@ public static class AuditDataKeys
     public const string Method = "method";
     public const string SessionsRevoked = "sessionsRevoked";
 
+    /// <summary>The auth step an event belongs to (Identity's <c>AuthSteps</c> vocabulary; ADR-0005 decision 4).</summary>
+    public const string Step = "step";
+
+    /// <summary>Opaque, allow-listed support operator id (<c>op_…</c>); never a name or email.</summary>
+    public const string OperatorId = "operatorId";
+
     public static readonly IReadOnlySet<string> All = new HashSet<string>(StringComparer.Ordinal)
     {
-        Reason, AttemptsRemaining, RetryAfterSeconds, Method, SessionsRevoked,
+        Reason, AttemptsRemaining, RetryAfterSeconds, Method, SessionsRevoked, Step, OperatorId,
     };
 }

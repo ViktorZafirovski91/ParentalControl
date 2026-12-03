@@ -1,6 +1,8 @@
+using FamilySafety.Api.Infrastructure.Hosting;
 using FamilySafety.Api.Modules.Identity.Endpoints;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -89,6 +91,9 @@ public class ApiFactory(string connectionString, IReadOnlyDictionary<string, str
             services.AddTransient<IStartupFilter, TestRemoteIpStartupFilter>();
             services.AddTransient<IStartupFilter, MfaProbeStartupFilter>();
         });
+
+        // G-testing-env (ADR-0005): without this marker the API refuses to start in the Testing environment.
+        builder.ConfigureTestServices(services => services.AddSingleton(new TestHostMarker()));
     }
 }
 

@@ -89,8 +89,8 @@ public sealed class TotpEnrollment(
 {
     public static readonly TimeSpan PendingSecretLifetime = TimeSpan.FromMinutes(15);
 
-    private const string SetupStep = "totp_setup";
-    private const string ConfirmStep = "totp_confirm";
+    private const string SetupStep = AuthSteps.Setup;
+    private const string ConfirmStep = AuthSteps.Confirm;
     private const int MaxRounds = 2;
 
     // ----- setup -----
@@ -158,7 +158,7 @@ public sealed class TotpEnrollment(
             var familyId = await attempt.ExecuteAsync(() => MfaAudit.FamilyIdOfAsync(db, user.Id, none));
             if (failure.LockoutStarted)
             {
-                auditLog.Record(MfaAudit.LockoutStarted(user.Id, failure.RetryAfterSeconds, AuditActorType.Parent, sessionId, familyId));
+                auditLog.Record(MfaAudit.LockoutStarted(user.Id, SetupStep, failure.RetryAfterSeconds, AuditActorType.Parent, familyId, sessionId));
                 await attempt.CommitAsync(none);
                 IdentityLog.LockoutStarted(logger, user.Id);
                 return new TotpSetupOutcome.Locked(failure.RetryAfterSeconds);
@@ -251,7 +251,7 @@ public sealed class TotpEnrollment(
             db.ChangeTracker.Clear();
             var familyId = await MfaAudit.FamilyIdOfAsync(db, userId, CancellationToken.None);
             await auditLog.RecordAndSaveAsync(
-                MfaAudit.ChallengeFailed(userId, AuthAuditEvents.MfaFailedReasons.Contended, AuditActorType.Parent, sessionId, familyId, method: AuthAuditEvents.MfaMethods.Totp),
+                MfaAudit.ChallengeFailed(userId, ConfirmStep, AuthAuditEvents.MfaFailedReasons.Contended, AuditActorType.Parent, familyId, sessionId, method: AuthAuditEvents.MfaMethods.Totp),
                 CancellationToken.None);
             IdentityLog.MfaStepFailed(logger, ConfirmStep, AuthAuditEvents.MfaFailedReasons.Contended);
             return new TotpConfirmOutcome.InvalidCode();
@@ -278,7 +278,7 @@ public sealed class TotpEnrollment(
         var familyId = await attempt.ExecuteAsync(() => MfaAudit.FamilyIdOfAsync(db, user.Id, none));
         if (attempt.IsLockedOut)
         {
-            auditLog.Record(MfaAudit.ChallengeFailed(user.Id, AuthAuditEvents.MfaFailedReasons.Locked, AuditActorType.Parent, sessionId, familyId, method: AuthAuditEvents.MfaMethods.Totp));
+            auditLog.Record(MfaAudit.ChallengeFailed(user.Id, ConfirmStep, AuthAuditEvents.MfaFailedReasons.Locked, AuditActorType.Parent, familyId, sessionId, method: AuthAuditEvents.MfaMethods.Totp));
             await attempt.CommitAsync(none);
             IdentityLog.MfaStepFailed(logger, ConfirmStep, AuthAuditEvents.MfaFailedReasons.Locked);
             return new TotpConfirmOutcome.Locked(attempt.RetryAfterSeconds);
@@ -300,10 +300,10 @@ public sealed class TotpEnrollment(
         if (!verifier.TryVerifyPendingTotp(user, code, now, out var step))
         {
             var failure = await attempt.RecordFailureAsync(none);
-            auditLog.Record(MfaAudit.ChallengeFailed(user.Id, AuthAuditEvents.MfaFailedReasons.BadCode, AuditActorType.Parent, sessionId, familyId, method: AuthAuditEvents.MfaMethods.Totp));
+            auditLog.Record(MfaAudit.ChallengeFailed(user.Id, ConfirmStep, AuthAuditEvents.MfaFailedReasons.BadCode, AuditActorType.Parent, familyId, sessionId, method: AuthAuditEvents.MfaMethods.Totp));
             if (failure.LockoutStarted)
             {
-                auditLog.Record(MfaAudit.LockoutStarted(user.Id, failure.RetryAfterSeconds, AuditActorType.Parent, sessionId, familyId));
+                auditLog.Record(MfaAudit.LockoutStarted(user.Id, ConfirmStep, failure.RetryAfterSeconds, AuditActorType.Parent, familyId, sessionId));
                 await attempt.CommitAsync(none);
                 IdentityLog.LockoutStarted(logger, user.Id);
                 return new TotpConfirmOutcome.Locked(failure.RetryAfterSeconds);
@@ -350,7 +350,7 @@ public sealed class TotpEnrollment(
             ActorUserId = user.Id,
             FamilyId = membership.FamilyId,
             SessionId = issued.Session.Id,
-            Data = new Dictionary<string, object?> { [AuditDataKeys.Method] = AuthAuditEvents.MfaMethods.Totp },
+            Data = new Dictionary<string, object?> { [AuditDataKeys.Step] = ConfirmStep },
         });
         await attempt.CommitAsync(none);
 

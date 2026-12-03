@@ -27,6 +27,7 @@ public class ProductionStartupGuardTests
         ["Auth:Jwt:SigningKeys:0:Active"] = "true",
         ["Network:ForwardedHeaders:Mode"] = "Direct",
         ["Auth:DataProtection:KeysPath"] = TestDataProtectionKeys.Directory,
+        ["AllowedHosts"] = "api.familysafety.test",
     };
 
     private sealed class ProductionFactory(Dictionary<string, string?> configuration) : WebApplicationFactory<Program>

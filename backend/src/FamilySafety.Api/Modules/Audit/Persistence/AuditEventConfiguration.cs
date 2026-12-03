@@ -14,7 +14,7 @@ internal sealed class AuditEventConfiguration : IEntityTypeConfiguration<AuditEv
         {
             t.HasCheckConstraint("ck_audit_events_severity", "\"Severity\" IN ('info', 'warning')");
             t.HasCheckConstraint("ck_audit_events_outcome", "\"Outcome\" IN ('success', 'failure')");
-            t.HasCheckConstraint("ck_audit_events_actor_type", "\"ActorType\" IN ('parent', 'anonymous', 'system')");
+            t.HasCheckConstraint("ck_audit_events_actor_type", "\"ActorType\" IN ('parent', 'anonymous', 'system', 'operator')");
         });
 
         b.HasKey(e => e.Id);

@@ -11,11 +11,16 @@ internal sealed class AuditLog(
     AppDbContext db,
     TimeProvider timeProvider,
     IHttpContextAccessor httpContextAccessor,
-    IOptions<AuditOptions> options) : IAuditLog
+    IOptions<AuditOptions> options,
+    AuditSchemaRegistry schemas) : IAuditLog
 {
+    /// <summary>Version written to every new row (<see cref="AuditEvent.CurrentSchemaVersion"/>, 2 since S8b).</summary>
+    public const int SchemaVersion = AuditEvent.CurrentSchemaVersion;
+
     public void Record(AuditEntry entry)
     {
         AuditEntryRules.Validate(entry);
+        schemas.Validate(entry);
         db.Set<AuditEvent>().Add(ToEvent(entry));
     }
 
@@ -51,7 +56,7 @@ internal sealed class AuditLog(
             IpAddress = http is null ? null : ClientAddress.Resolve(http),
             UserAgent = string.IsNullOrEmpty(userAgent) ? null : Truncate(userAgent, AuditEvent.UserAgentMaxLength),
             Data = entry.Data is { Count: > 0 } data ? JsonSerializer.Serialize(data) : "{}",
-            SchemaVersion = AuditEvent.CurrentSchemaVersion,
+            SchemaVersion = SchemaVersion,
         };
     }
 

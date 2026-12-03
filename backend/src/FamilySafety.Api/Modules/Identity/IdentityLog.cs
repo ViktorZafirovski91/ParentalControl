@@ -113,6 +113,11 @@ internal static partial class IdentityLog
         Message = "Manual MFA reset of user {UserId} not applied: the account row was busy; retry")]
     public static partial void MfaResetContended(ILogger logger, Guid userId);
 
+    /// <summary>No operator id and no ticket id: the refused value may not be an allow-listed id at all.</summary>
+    [LoggerMessage(EventId = 1046, EventName = "MfaResetRefused", Level = LogLevel.Warning,
+        Message = "Manual MFA reset of user {UserId} refused: the operator id is not in Support:OperatorIds (or the list is empty)")]
+    public static partial void MfaResetRefused(ILogger logger, Guid userId);
+
     /// <summary>No path and no exception: the exception message would contain the path.</summary>
     [LoggerMessage(EventId = 1040, EventName = "KeyRingProbeNotDeleted", Level = LogLevel.Information,
         Message = "Key-ring writability probe file could not be deleted ({ErrorType}); the directory is writable, startup continues")]

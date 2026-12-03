@@ -153,7 +153,8 @@ All responses on `/api/auth/*` set `Cache-Control: no-store`. Request bodies are
 | GET `/api/me` | bearer (`Parent`) | no | default | none | 200 `MeResponse` |
 
 Response shapes:
-- `AuthenticatedResponse`: `{ status: "authenticated", accessToken, tokenType: "Bearer", expiresIn (s), accessTokenExpiresAt (ISO-8601 UTC), mfaSatisfied: bool, mfaEnrollmentRequired: bool }`. The refresh token is never in the body.
+- `AuthenticatedResponse`: `{ status: "authenticated", accessToken, tokenType: "Bearer", expiresIn (s), accessTokenExpiresAt (ISO-8601 UTC), mfaSatisfied: bool, mfaEnrollmentRequired: bool, userId: Guid }`. The refresh token is never in the body.
+  - Revision (S-UID, ADR-0008 section 8): `userId` (the account's id, lower-case "D" string, equal to the token `sub`) was added to `AuthenticatedResponse` and to the `confirm` response. Additive. `MfaRequiredResponse` has none (no identity before the second factor) and no `sessionId` is exposed. It is not logged.
 - `MfaRequiredResponse`: `{ status: "mfa_required", mfaToken, mfaTokenExpiresAt, methods: ["totp", "recovery_code"] }`.
 - `MeResponse`: `{ userId, email, family: { id, role }, mfa: { enabled, enabledAt?, recoveryCodesRemaining }, mfaEnrollmentRequired }`.
 

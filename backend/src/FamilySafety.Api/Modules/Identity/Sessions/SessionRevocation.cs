@@ -78,8 +78,16 @@ public sealed class SessionRevocation(AppDbContext db, IAuditLog auditLog, TimeP
     private const string RevokeAllSql = $$"""
         UPDATE {{IdentitySchema.Name}}.{{IdentitySchema.AuthSessionsTable}} SET "RevokedAt" = {0}, "RevokedReason" = {1}
         WHERE "UserId" = {2} AND "RevokedAt" IS NULL
-        RETURNING "Id" AS "Value"
+        RETURNING "Id", "FamilyId"
         """;
+
+    /// <summary>One row revoked by <see cref="RevokeAllSql"/>; the session's own family is never null.</summary>
+    private sealed class RevokedSessionRow
+    {
+        public Guid Id { get; init; }
+
+        public Guid FamilyId { get; init; }
+    }
 
     /// <summary>
     /// Revokes every live session of <paramref name="userId"/> (H2: credential changes, logout-all, enrollment).
@@ -98,26 +106,30 @@ public sealed class SessionRevocation(AppDbContext db, IAuditLog auditLog, TimeP
 
             // RETURNING names exactly the rows this statement revoked (a concurrent logout may revoke one first).
             // The table name comes from compile-time constants; every value is a parameter ({0}..{2}).
-            var ids = await db.Database.SqlQueryRaw<Guid>(RevokeAllSql, now, reason, userId).ToListAsync(cancellationToken);
-            var count = ids.Count;
+            var rows = await db.Database.SqlQueryRaw<RevokedSessionRow>(RevokeAllSql, now, reason, userId).ToListAsync(cancellationToken);
+            var count = rows.Count;
             if (count == 0 && !credentialChange)
             {
                 return 0;
             }
 
+            // Null for a membership-less account (brief 10 will make memberships removable). The revocation must
+            // still commit, so auth.sessions.revoked_all accepts a null family (AuditFamilyIdPresence
+            // .WhenAccountHasFamily, ADR-0005 decision 4 presence rule, S8b security gate M-1).
             var familyId = await db.Set<FamilyMembership>().AsNoTracking()
                 .Where(m => m.UserId == userId).Select(m => (Guid?)m.FamilyId).SingleOrDefaultAsync(cancellationToken);
             if (credentialChange)
             {
-                // ADR-0002 checklist: credential/MFA triggers also audit each revoked session.
-                foreach (var id in ids)
+                // ADR-0002 checklist: credential/MFA triggers also audit each revoked session. Each row carries the
+                // session's own family (never null), as the single-session revocation does.
+                foreach (var row in rows)
                 {
                     auditLog.Record(new AuditEntry(AuthAuditEvents.SessionRevoked, AuditOutcome.Success)
                     {
                         ActorType = actor,
                         ActorUserId = userId,
-                        FamilyId = familyId,
-                        SessionId = id,
+                        FamilyId = row.FamilyId,
+                        SessionId = row.Id,
                         Data = new Dictionary<string, object?> { [AuditDataKeys.Reason] = reason },
                     });
                 }

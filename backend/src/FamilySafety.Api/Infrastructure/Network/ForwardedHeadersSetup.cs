@@ -1,4 +1,5 @@
 using System.Net;
+using FamilySafety.Api.Infrastructure.Hosting;
 using FamilySafety.Api.Infrastructure.Options;
 using Microsoft.AspNetCore.HttpOverrides;
 using IPNetwork = System.Net.IPNetwork;
@@ -50,7 +51,7 @@ public sealed class ForwardedHeadersSettingsValidator(IHostEnvironment environme
     public ValidateOptionsResult Validate(string? name, ForwardedHeadersSettings settings)
     {
         var failures = new List<string>();
-        if (settings.Mode is null && !environment.IsDevelopment() && !environment.IsEnvironment("Testing"))
+        if (settings.Mode is null && !environment.IsDevelopmentOrTesting())
         {
             failures.Add(ModeMissingMessage);
         }
@@ -107,6 +108,16 @@ public static class ForwardedHeadersSetup
             return app;
         }
 
+        return app.UseForwardedHeaders(BuildOptions(settings));
+    }
+
+    /// <summary>
+    /// X-Forwarded-Host must stay untrusted: the host filter runs on the original Host, and trusting the header
+    /// would let the proxy-supplied value drive HSTS and URL generation. If it is ever needed,
+    /// <see cref="ForwardedHeadersOptions.AllowedHosts"/> must be set to the same exact list as AllowedHosts.
+    /// </summary>
+    internal static ForwardedHeadersOptions BuildOptions(ForwardedHeadersSettings settings)
+    {
         var options = new ForwardedHeadersOptions
         {
             ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
@@ -124,6 +135,6 @@ public static class ForwardedHeadersSetup
             options.KnownIPNetworks.Add(IPNetwork.Parse(network));
         }
 
-        return app.UseForwardedHeaders(options);
+        return options;
     }
 }

@@ -22,12 +22,22 @@ dashboard/          Angular parent dashboard (to be created)
 | Area | Brief |
 |---|---|
 | Vision, goals, non-goals, MVP | 00 |
-| Android agent | 01, 02, 03, 05 |
+| Android agent | 01, 02, 03, 05, 11 |
 | Domain classification and risk | 04 |
-| Backend, API, data | 06 |
+| Backend, API, data | 06, 17 |
 | Dashboard | 07 |
 | Security, privacy, legal | 08 |
-| Roadmap, tests, release gates | 09 |
+| Roadmap, tests, release gates (see 09 "Revision 2026-12" phases) | 09 |
+| Accounts, families, child profiles | 10 |
+| Policy engine, screen time, enforcement | 11 |
+| Alerts, notifications, reporting | 12 |
+| Policy / entitlement / device-capability separation (ADR-0007) | 13 |
+| Billing, subscriptions, entitlements | 14 |
+| Support, administration, analytics | 15 |
+| Deployment and operations | 16 |
+| Integration contracts (APIs, events, error codes) | 17 |
+
+Briefs 04, 05, 07 and 09 have appended "Revision 2026-12" sections; where a revision differs from the original text, the revision wins.
 
 ## Non-negotiable rules (from the briefs)
 

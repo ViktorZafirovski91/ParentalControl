@@ -32,7 +32,8 @@ public sealed record AuthenticatedResponse(
     int ExpiresIn,
     DateTimeOffset AccessTokenExpiresAt,
     bool MfaSatisfied,
-    bool MfaEnrollmentRequired)
+    bool MfaEnrollmentRequired,
+    Guid UserId)
 {
     public static AuthenticatedResponse From(IssuedSession issued, bool mfaEnrollmentRequired) => new(
         "authenticated",
@@ -41,13 +42,15 @@ public sealed record AuthenticatedResponse(
         (int)issued.AccessToken.Lifetime.TotalSeconds,
         issued.AccessToken.ExpiresAt,
         issued.MfaSatisfied,
-        mfaEnrollmentRequired);
+        mfaEnrollmentRequired,
+        issued.Session.UserId);
 
     private bool PrintMembers(StringBuilder builder)
     {
         builder.Plain(nameof(Status), Status).Secret(nameof(AccessToken), AccessToken).Plain(nameof(TokenType), TokenType)
             .Plain(nameof(ExpiresIn), ExpiresIn).Plain(nameof(AccessTokenExpiresAt), AccessTokenExpiresAt)
-            .Plain(nameof(MfaSatisfied), MfaSatisfied).Plain(nameof(MfaEnrollmentRequired), MfaEnrollmentRequired);
+            .Plain(nameof(MfaSatisfied), MfaSatisfied).Plain(nameof(MfaEnrollmentRequired), MfaEnrollmentRequired)
+            .Plain(nameof(UserId), UserId);
         return true;
     }
 }
@@ -100,13 +103,14 @@ public sealed record TotpEnrolledResponse(
     DateTimeOffset AccessTokenExpiresAt,
     bool MfaSatisfied,
     bool MfaEnrollmentRequired,
+    Guid UserId,
     IReadOnlyList<string> RecoveryCodes)
 {
     public static TotpEnrolledResponse From(IssuedSession issued, IReadOnlyList<string> recoveryCodes)
     {
         var auth = AuthenticatedResponse.From(issued, mfaEnrollmentRequired: false);
         return new(auth.Status, auth.AccessToken, auth.TokenType, auth.ExpiresIn, auth.AccessTokenExpiresAt, auth.MfaSatisfied,
-            auth.MfaEnrollmentRequired, recoveryCodes);
+            auth.MfaEnrollmentRequired, auth.UserId, recoveryCodes);
     }
 
     private bool PrintMembers(StringBuilder builder)
@@ -114,7 +118,7 @@ public sealed record TotpEnrolledResponse(
         builder.Plain(nameof(Status), Status).Secret(nameof(AccessToken), AccessToken).Plain(nameof(TokenType), TokenType)
             .Plain(nameof(ExpiresIn), ExpiresIn).Plain(nameof(AccessTokenExpiresAt), AccessTokenExpiresAt)
             .Plain(nameof(MfaSatisfied), MfaSatisfied).Plain(nameof(MfaEnrollmentRequired), MfaEnrollmentRequired)
-            .Secret(nameof(RecoveryCodes), RecoveryCodes);
+            .Plain(nameof(UserId), UserId).Secret(nameof(RecoveryCodes), RecoveryCodes);
         return true;
     }
 }

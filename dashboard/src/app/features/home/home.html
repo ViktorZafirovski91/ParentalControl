@@ -1,0 +1,13 @@
+<section class="card" aria-labelledby="home-heading">
+  <h1 id="home-heading">Your parent account is ready</h1>
+  @if (me(); as account) {
+    <p>
+      Signed in as <strong>{{ account.email }}</strong>.
+      Two-step verification is {{ account.mfa.enabled ? 'on' : 'not set up yet' }}.
+    </p>
+  }
+  <p class="muted">
+    Pairing a child's device, reports and alerts are not available in this version of the dashboard yet. No
+    device can be paired yet, so there is no activity to show here.
+  </p>
+</section>

@@ -28,30 +28,30 @@ public class AuditLogTests(PostgresFixture postgres)
         await using (var scope = factory.Services.CreateAsyncScope())
         {
             var audit = scope.ServiceProvider.GetRequiredService<IAuditLog>();
-            audit.Record(new AuditEntry("auth.session.revoked", AuditOutcome.Success)
+            audit.Record(new AuditEntry("auth.sessions.revoked_all", AuditOutcome.Success)
             {
                 Severity = AuditSeverity.Warning,
                 ActorType = AuditActorType.Parent,
                 ActorUserId = actor,
                 FamilyId = family,
                 SessionId = session,
-                Data = new Dictionary<string, object?> { [AuditDataKeys.Reason] = "logout", [AuditDataKeys.SessionsRevoked] = 1 },
+                Data = new Dictionary<string, object?> { [AuditDataKeys.Reason] = "logout_all", [AuditDataKeys.SessionsRevoked] = 1 },
             });
             await scope.ServiceProvider.GetRequiredService<AppDbContext>().SaveChangesAsync();
         }
 
         var stored = await SingleEventForActor(actor);
-        Assert.Equal("auth.session.revoked", stored.EventType);
+        Assert.Equal("auth.sessions.revoked_all", stored.EventType);
         Assert.Equal("warning", stored.Severity);
         Assert.Equal("success", stored.Outcome);
         Assert.Equal("parent", stored.ActorType);
         Assert.Equal(family, stored.FamilyId);
         Assert.Equal(session, stored.SessionId);
         Assert.Equal(FixedNow, stored.OccurredAt);
-        Assert.Equal(AuditEvent.CurrentSchemaVersion, stored.SchemaVersion);
+        Assert.Equal(2, stored.SchemaVersion); // S8b: schema-checked rows (ADR-0005 decision 4)
         Assert.Null(stored.IpAddress); // no HTTP request in this scope
         using var data = JsonDocument.Parse(stored.Data);
-        Assert.Equal("logout", data.RootElement.GetProperty("reason").GetString());
+        Assert.Equal("logout_all", data.RootElement.GetProperty("reason").GetString());
         Assert.Equal(1, data.RootElement.GetProperty("sessionsRevoked").GetInt32());
     }
 
@@ -69,7 +69,7 @@ public class AuditLogTests(PostgresFixture postgres)
             familyId = family.Id;
             db.Add(family);
             scope.ServiceProvider.GetRequiredService<IAuditLog>()
-                .Record(new AuditEntry("auth.test.rolled_back", AuditOutcome.Success) { ActorUserId = actor });
+                .Record(new AuditEntry("auth.registered", AuditOutcome.Success) { ActorUserId = actor, FamilyId = family.Id });
             await db.SaveChangesAsync();
             await transaction.RollbackAsync();
         }
@@ -91,7 +91,7 @@ public class AuditLogTests(PostgresFixture postgres)
                 new AuditEntry("auth.login.failed", AuditOutcome.Failure)
                 {
                     ActorUserId = actor,
-                    Data = new Dictionary<string, object?> { [AuditDataKeys.Reason] = "bad_password" },
+                    Data = new Dictionary<string, object?> { [AuditDataKeys.Reason] = "bad_password", [AuditDataKeys.Step] = "login" },
                 },
                 CancellationToken.None);
         }

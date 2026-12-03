@@ -40,6 +40,12 @@ public sealed class MfaTestHost : IAsyncDisposable
     public const string LoginMfaRoute = "/api/auth/login/mfa";
     public const string RegenerateRoute = "/api/auth/mfa/recovery-codes/regenerate";
 
+    /// <summary>The support operator id the reset tests configure (ADR-0005 decision 4); an opaque test value.</summary>
+    public const string TestOperatorId = "op_testops01";
+
+    /// <summary>Configuration that allow-lists <see cref="TestOperatorId"/> in <c>Support:OperatorIds</c>.</summary>
+    public static Dictionary<string, string?> WithTestOperator() => new() { ["Support:OperatorIds:0"] = TestOperatorId };
+
     private MfaTestHost(PostgresFixture postgres, Dictionary<string, string?>? configuration, Action<IServiceCollection>? services)
     {
         Postgres = postgres;
@@ -202,6 +208,13 @@ public sealed class MfaTestHost : IAsyncDisposable
 
     public static string[] AmrOf(string accessToken) =>
         TokenForge.DecodeSegment(accessToken, 1).GetProperty("amr").EnumerateArray().Select(a => a.GetString()!).ToArray();
+
+    /// <summary>Runs the <see cref="MfaReset"/> service as <paramref name="operatorId"/> (default <see cref="TestOperatorId"/>).</summary>
+    public async Task<MfaResetResult> ResetMfaAsync(Guid userId, string ticketId, string operatorId = TestOperatorId)
+    {
+        await using var scope = Factory.Services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<MfaReset>().ResetAsync(userId, ticketId, operatorId, CancellationToken.None);
+    }
 
     public static async Task<string?> CodeOf(HttpResponseMessage response) =>
         response.Content.Headers.ContentLength == 0 ? null

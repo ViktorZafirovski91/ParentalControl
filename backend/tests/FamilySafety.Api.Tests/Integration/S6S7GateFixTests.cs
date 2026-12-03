@@ -203,12 +203,8 @@ public class S6S7GateFixTests(PostgresFixture postgres)
         await host.ChallengeAsync(parent);
 
         // The reset runs on a different host whose clock is the real time: far ahead of one, far behind the other.
-        await using var resetHost = MfaTestHost.Create(postgres);
-        await using (var scope = resetHost.Factory.Services.CreateAsyncScope())
-        {
-            Assert.Equal(MfaResetResult.Reset, await scope.ServiceProvider.GetRequiredService<MfaReset>()
-                .ResetAsync(parent.UserId, "SUP-2026-0102", CancellationToken.None));
-        }
+        await using var resetHost = MfaTestHost.Create(postgres, MfaTestHost.WithTestOperator());
+        Assert.Equal(MfaResetResult.Reset, await resetHost.ResetMfaAsync(parent.UserId, "SUP-20260102"));
 
         var challenges = await host.ChallengesAsync(parent.UserId);
         Assert.Equal(3, challenges.Count);

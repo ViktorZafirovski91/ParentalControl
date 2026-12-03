@@ -17,18 +17,18 @@ namespace FamilySafety.Api.Tests.Integration;
 [Collection(PostgresCollection.Name)]
 public class MfaResetTests(PostgresFixture postgres)
 {
-    private const string Ticket = "SUP-2026-0042";
+    private const string Ticket = "SUP-20260042";
 
-    private static async Task<MfaResetResult> ResetAsync(MfaTestHost host, Guid userId, string ticket = Ticket)
-    {
-        await using var scope = host.Factory.Services.CreateAsyncScope();
-        return await scope.ServiceProvider.GetRequiredService<MfaReset>().ResetAsync(userId, ticket, CancellationToken.None);
-    }
+    private static Task<MfaResetResult> ResetAsync(MfaTestHost host, Guid userId, string ticket = Ticket) =>
+        host.ResetMfaAsync(userId, ticket);
+
+    private static MfaTestHost Host(PostgresFixture postgres, Action<IServiceCollection>? services = null) =>
+        MfaTestHost.Create(postgres, MfaTestHost.WithTestOperator(), services);
 
     [Fact]
     public async Task Reset_revokes_every_session_in_the_same_commit_kills_challenges_and_leads_back_to_enrollment()
     {
-        await using var host = MfaTestHost.Create(postgres);
+        await using var host = Host(postgres);
         var parent = await host.EnrollAsync();
         var login = await host.LoginMfaAsync(await host.ChallengeAsync(parent), host.CurrentCode(parent.Secret));
         var secondCookie = login.RefreshCookieValue();
@@ -58,7 +58,9 @@ public class MfaResetTests(PostgresFixture postgres)
         Assert.Equal(ProblemCodes.MfaChallengeExpired, await MfaTestHost.CodeOf(await host.LoginMfaAsync(pendingChallenge, host.CurrentCode(parent.Secret))));
 
         var reset = Assert.Single(await host.AuditAsync(parent.UserId, AuthAuditEvents.MfaReset));
-        Assert.Equal("system", reset.ActorType);
+        Assert.Equal("operator", reset.ActorType);
+        Assert.Equal(MfaTestHost.TestOperatorId, reset.Str("operatorId"));
+        Assert.Equal("reset", reset.Str("step"));
         Assert.Equal(Ticket, reset.Reason());
         var revokedAll = Assert.Single(await host.AuditAsync(parent.UserId, AuthAuditEvents.SessionsRevokedAll), e => e.Reason() == "mfa_reset");
         Assert.Equal(2, revokedAll.Int("sessionsRevoked"));
@@ -87,7 +89,7 @@ public class MfaResetTests(PostgresFixture postgres)
     [Fact]
     public async Task Reset_without_live_sessions_still_audits_revoked_all_with_zero()
     {
-        await using var host = MfaTestHost.Create(postgres);
+        await using var host = Host(postgres);
         var parent = await host.EnrollAsync();
         Assert.Equal(HttpStatusCode.NoContent, (await host.PostAsync(RefreshTestData.LogoutAllRoute, null, parent.AccessToken)).StatusCode);
 
@@ -102,7 +104,7 @@ public class MfaResetTests(PostgresFixture postgres)
     public async Task A_failed_commit_rolls_back_the_reset_and_the_revocation_together()
     {
         var failCommit = new FailingCommitInterceptor();
-        await using var host = MfaTestHost.Create(postgres, services: s => s.ConfigureDbContext<AppDbContext>(o => o.AddInterceptors(failCommit)));
+        await using var host = Host(postgres, services: s => s.ConfigureDbContext<AppDbContext>(o => o.AddInterceptors(failCommit)));
         var parent = await host.EnrollAsync();
         failCommit.Armed = true;
 
@@ -121,7 +123,7 @@ public class MfaResetTests(PostgresFixture postgres)
     [Fact]
     public async Task Reset_under_contention_changes_nothing()
     {
-        await using var host = MfaTestHost.Create(postgres, services: s =>
+        await using var host = Host(postgres, services: s =>
             s.Configure<AccountAttemptOptions>(o => o.RowLockTimeout = TimeSpan.FromMilliseconds(200)));
         var parent = await host.EnrollAsync();
 
@@ -142,7 +144,7 @@ public class MfaResetTests(PostgresFixture postgres)
     [InlineData("called the parent, verified")]
     public async Task Free_text_ticket_references_are_refused_before_any_change(string ticket)
     {
-        await using var host = MfaTestHost.Create(postgres);
+        await using var host = Host(postgres);
         var parent = await host.EnrollAsync();
 
         await Assert.ThrowsAsync<ArgumentException>(() => ResetAsync(host, parent.UserId, ticket));
@@ -153,7 +155,7 @@ public class MfaResetTests(PostgresFixture postgres)
     [Fact]
     public async Task Reset_of_an_unknown_user_reports_not_found()
     {
-        await using var host = MfaTestHost.Create(postgres);
+        await using var host = Host(postgres);
 
         Assert.Equal(MfaResetResult.UserNotFound, await ResetAsync(host, Guid.NewGuid()));
     }
@@ -162,7 +164,7 @@ public class MfaResetTests(PostgresFixture postgres)
     public async Task Refresh_of_an_mfa_session_after_reset_and_re_enrollment_is_rejected()
     {
         // L-c: the boolean H2 check alone would miss reset + re-enroll; the same-commit revocation catches it.
-        await using var host = MfaTestHost.Create(postgres);
+        await using var host = Host(postgres);
         var parent = await host.EnrollAsync();
         Assert.Equal(MfaResetResult.Reset, await ResetAsync(host, parent.UserId));
         var token = (await (await host.Client.LoginAsync(parent.Email, parent.Password)).ReadJsonAsync()).GetProperty("accessToken").GetString()!;
